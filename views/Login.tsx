@@ -7,19 +7,23 @@ import { Shield, Lock, Phone, Loader2, Info, Eye, EyeOff } from 'lucide-react';
 
 interface LoginProps {
   onLogin: (user: any, role: UserRole) => void;
+  sessionError?: string;
+  onClearSessionError?: () => void;
 }
 
-export const Login: React.FC<LoginProps> = ({ onLogin }) => {
+export const Login: React.FC<LoginProps> = ({ onLogin, sessionError, onClearSessionError }) => {
   const [phoneNumber, setPhoneNumber] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const displayError = error || sessionError || '';
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setError('');
+    onClearSessionError?.();
 
     const cleanPhone = phoneNumber.replace(/\s+/g, '');
 
@@ -125,10 +129,10 @@ export const Login: React.FC<LoginProps> = ({ onLogin }) => {
               </div>
             </div>
 
-            {error && (
+            {displayError && (
               <div role="alert" className="flex items-center gap-3 p-3.5 bg-rose-50 border border-rose-100 rounded-2xl">
                 <Info className="w-4 h-4 text-rose-500 shrink-0" aria-hidden="true" />
-                <p className="text-[11px] font-bold text-rose-600">{error}</p>
+                <p className="text-[11px] font-bold text-rose-600">{displayError}</p>
               </div>
             )}
 

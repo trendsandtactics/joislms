@@ -224,6 +224,12 @@ function requireAuth(req, res, next) {
   const token = extractTokenFromRequest(req);
   const decoded = verifySessionToken(token);
   if (!decoded) {
+    if (token && process.env.VERCEL && (!process.env.AUTH_SECRET || process.env.AUTH_SECRET.length < 16)) {
+      return res.status(401).json({
+        error: 'Server AUTH_SECRET is not set in Vercel Environment Variables. Add AUTH_SECRET (16+ chars) and redeploy.',
+        code: 'MISSING_AUTH_SECRET'
+      });
+    }
     return res.status(401).json({ error: 'Authentication required' });
   }
   req.user = decoded;

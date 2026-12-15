@@ -65,6 +65,7 @@ function App() {
   const [baseRole, setBaseRole] = useState<UserRole>(UserRole.ADMIN);
   const [user, setUser] = useState<any>(null);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [sessionError, setSessionError] = useState('');
   const [currentView, setCurrentView] = useState<View>(View.DASHBOARD);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [permissions, setPermissions] = useState<Record<UserRole, View[]>>(() => {
@@ -132,7 +133,11 @@ function App() {
     };
     restoreSession();
 
-    const handleUnauthorized = () => {
+    const handleUnauthorized = (event: Event) => {
+      const reason = (event as CustomEvent)?.detail?.reason;
+      if (reason && reason !== 'Authentication required') {
+        setSessionError(reason);
+      }
       setIsAuthenticated(false);
       setUser(null);
       setCurrentView(View.DASHBOARD);
@@ -181,6 +186,7 @@ function App() {
     setUser(safeUser);
     setRole(userRole);
     setBaseRole(userRole);
+    setSessionError('');
     setCurrentView(View.DASHBOARD);
     setIsAuthenticated(true);
     localStorage.setItem('JOIS_AUTH_SESSION', JSON.stringify({ user: safeUser, role: userRole, baseRole: userRole }));
@@ -372,7 +378,7 @@ function App() {
     return (
       <>
         <Toast toasts={toasts} removeToast={removeToast} />
-        <Login onLogin={handleLoginSuccess} />
+        <Login onLogin={handleLoginSuccess} sessionError={sessionError} onClearSessionError={() => setSessionError('')} />
       </>
     );
   }

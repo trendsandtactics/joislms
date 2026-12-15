@@ -95,9 +95,14 @@ export async function authFetch(path: string, init: RequestInit = {}): Promise<R
   });
 
   if (response.status === 401 && !path.startsWith('/api/auth/login')) {
+    const errBody = await response.clone().json().catch(() => null);
     clearAllClientData();
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('jois:unauthorized'));
+      window.dispatchEvent(
+        new CustomEvent('jois:unauthorized', {
+          detail: { reason: errBody?.error, code: errBody?.code }
+        })
+      );
     }
   }
 
