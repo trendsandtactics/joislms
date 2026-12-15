@@ -1,0 +1,10 @@
+{
+  "web_apps": [
+    {
+      "manifest": "https://jois.edu/manifest.json",
+      "details": {
+        "paths": ["/*"]
+      }
+    }
+  ]
+}

@@ -1,0 +1,207 @@
+{
+  "name": "JOIS - Junior Odyssey International School",
+  "short_name": "JOIS",
+  "description": "Smart School Management System for Junior Odyssey International School",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": [
+    "tabbed",
+    "window-controls-overlay",
+    "standalone",
+    "minimal-ui"
+  ],
+  "tab_strip": {
+    "home_tab": {
+      "scope": "/"
+    },
+    "new_tab_button": {
+      "url": "/"
+    }
+  },
+  "orientation": "portrait-primary",
+  "background_color": "#ffffff",
+  "theme_color": "#1e3a8a",
+  "lang": "en",
+  "dir": "ltr",
+  "categories": [
+    "education",
+    "productivity",
+    "utilities"
+  ],
+  "iarc_rating_id": "e84b072d-71b3-4d3e-86ae-31a8ce4e53b7",
+  "prefer_related_applications": false,
+  "related_applications": [
+    {
+      "platform": "play",
+      "url": "https://play.google.com/store/apps/details?id=com.joischools.lms",
+      "id": "com.joischools.lms"
+    },
+    {
+      "platform": "windows",
+      "url": "https://apps.microsoft.com/detail/jois-school-system",
+      "id": "JuniorOdyssey.JOISSchoolSystem"
+    }
+  ],
+  "scope_extensions": [
+    {
+      "origin": "https://jois.edu"
+    },
+    {
+      "origin": "https://auth.jois.edu"
+    },
+    {
+      "origin": "https://portal.jois.edu"
+    }
+  ],
+  "launch_handler": {
+    "client_mode": [
+      "navigate-existing",
+      "auto"
+    ]
+  },
+  "edge_side_panel": {
+    "preferred_width": 420
+  },
+  "note_taking": {
+    "new_note_url": "/?view=communication&action=new_note"
+  },
+  "share_target": {
+    "action": "/?action=share-target",
+    "method": "GET",
+    "enctype": "application/x-www-form-urlencoded",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url"
+    }
+  },
+  "protocol_handlers": [
+    {
+      "protocol": "web+jois",
+      "url": "/?link=%s"
+    }
+  ],
+  "file_handlers": [
+    {
+      "action": "/?action=open-file",
+      "name": "JOIS School Records",
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192"
+        }
+      ],
+      "accept": {
+        "text/csv": [".csv"],
+        "application/pdf": [".pdf"]
+      }
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Daily Attendance",
+      "short_name": "Attendance",
+      "description": "Record and check student attendance status",
+      "url": "/?view=attendance",
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    },
+    {
+      "name": "Academics & Curricula",
+      "short_name": "Academics",
+      "description": "Manage student curricula, grades, and subjects",
+      "url": "/?view=academics",
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    },
+    {
+      "name": "School Bus Tracking",
+      "short_name": "Transport",
+      "description": "Track transport fleet and student bus routes",
+      "url": "/?view=transport",
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    },
+    {
+      "name": "Communication & Circulars",
+      "short_name": "Messages",
+      "description": "Broadcasts, alerts, and school messaging",
+      "url": "/?view=communication",
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    }
+  ],
+  "screenshots": [
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "form_factor": "wide",
+      "label": "JOIS Dashboard - Administrative & Academic Management"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "JOIS Mobile View - Quick Attendance & Bus Tracking"
+    }
+  ],
+  "widgets": [
+    {
+      "name": "JOIS Schedule & Attendance",
+      "short_name": "Schedule",
+      "description": "Today's classes, bus status, and attendance overview",
+      "tag": "jois-schedule",
+      "template": "widget-schedule",
+      "ms_ac_template": "/widgets/schedule.json",
+      "data": "/widgets/schedule-data.json",
+      "type": "application/json",
+      "screenshots": [
+        {
+          "src": "/icon-512.png",
+          "sizes": "512x512",
+          "label": "JOIS Schedule Widget"
+        }
+      ]
+    }
+  ],
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "type": "AdaptiveCard",
+  "version": "1.5",
+  "body": [
+    {
+      "type": "TextBlock",
+      "text": "JOIS Daily Summary",
+      "weight": "Bolder",
+      "size": "Medium"
+    },
+    {
+      "type": "TextBlock",
+      "text": "${schoolStatus}",
+      "wrap": true
+    },
+    {
+      "type": "FactSet",
+      "facts": [
+        {
+          "title": "Attendance:",
+          "value": "${attendanceRate}"
+        },
+        {
+          "title": "Active Buses:",
+          "value": "${activeBuses}"
+        }
+      ]
+    }
+  ]
+}

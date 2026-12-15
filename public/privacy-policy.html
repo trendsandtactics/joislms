@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Privacy Policy - JOIS LMS</title>
+    <style>
+      body {
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        line-height: 1.7;
+        color: #1e293b;
+        max-width: 820px;
+        margin: 0 auto;
+        padding: 32px 20px;
+        background: #f8fafc;
+      }
+      .card {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 16px;
+        padding: 32px;
+      }
+      h1, h2 { color: #1e3a8a; }
+      h1 { margin-top: 0; }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1>Privacy Policy — JOIS LMS</h1>
+      <p><strong>Effective Date:</strong> November 2026</p>
+      <p>Junior Odyssey International School ("JOIS", "we", "our") operates the JOIS LMS web and mobile application (<code>com.joischools.lms</code>) for parents, teachers, transport coordinators, and school administrators.</p>
+
+      <h2>1. Information We Collect</h2>
+      <ul>
+        <li><strong>Account Information:</strong> Name, registered phone number, email address, and role (Parent, Teacher, Admin, Bus Manager, Founder). Passwords are stored exclusively as salted cryptographic hashes (scrypt).</li>
+        <li><strong>Student & Academic Records:</strong> Enrollment details, program assignment, attendance logs, homework, term assessments, leave requests, and fee invoices/receipts.</li>
+        <li><strong>Staff Compliance Records:</strong> Government ID numbers (such as Aadhaar) are masked to the last 4 digits upon display and restricted strictly to authorized school administrators.</li>
+        <li><strong>Communications:</strong> Announcements and end-to-end encrypted direct messages between authorized school staff and parents.</li>
+      </ul>
+
+      <h2>2. How We Use Information</h2>
+      <p>Data is used exclusively for educational administration, student attendance and safety tracking, parent-teacher communication, fee billing, and transport updates. We never sell or rent user data to third parties or display third-party advertising.</p>
+
+      <h2>3. Data Security & Privacy Controls</h2>
+      <ul>
+        <li><strong>Transport & Storage Encryption:</strong> All network communication enforces HTTPS/TLS. Direct messages are encrypted client-side using Web Crypto AES-256-GCM with PBKDF2-SHA256 key derivation and per-message random salts prior to transmission. Offline browser caches are encrypted at rest and automatically wiped on logout.</li>
+        <li><strong>Authentication & Role-Based Isolation:</strong> Access to every API endpoint requires a signed session token (HMAC-SHA256). Server-side role-based access control ensures parents only access records belonging to their own children and chat threads they participate in.</li>
+        <li><strong>Device & Network Hardening:</strong> Android backups and cleartext HTTP traffic are disabled; strict Content Security Policy and security headers protect against XSS and clickjacking.</li>
+      </ul>
+
+      <h2>4. Data Retention & Deletion</h2>
+      <p>Parents and staff may request correction or deletion of personal account records by contacting the school administration at <a href="mailto:admin@joischools.com">admin@joischools.com</a> or calling +91 9940455580.</p>
+
+      <h2>5. Children's Privacy</h2>
+      <p>JOIS LMS is a school-managed platform accessed by parents/guardians and authorized school personnel. Student records are created and managed solely by the school administration with parental consent.</p>
+    </div>
+  </body>
+</html>
