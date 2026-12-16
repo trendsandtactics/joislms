@@ -335,7 +335,7 @@ export const Academics: React.FC<AcademicsProps> = ({ role, currentUser, showToa
 
   useEffect(() => {
     let active = true;
-    (async () => {
+    const loadAllAcademicData = async () => {
       const loadedStudents = await loadStudents();
       if (!active) return;
       await Promise.all([
@@ -343,8 +343,26 @@ export const Academics: React.FC<AcademicsProps> = ({ role, currentUser, showToa
         loadHomework(loadedStudents),
         loadResults(loadedStudents)
       ]);
-    })();
-    return () => { active = false; };
+    };
+    loadAllAcademicData();
+
+    const handleRealtime = (e: Event) => {
+      const col = (e as CustomEvent)?.detail?.payload?.collection;
+      if (col === 'homework') {
+        loadHomework();
+      } else if (col === 'timetable') {
+        loadTimetable();
+      } else if (col === 'results') {
+        loadResults();
+      } else if (col === 'students') {
+        loadAllAcademicData();
+      }
+    };
+    window.addEventListener('jois:realtime', handleRealtime);
+    return () => {
+      active = false;
+      window.removeEventListener('jois:realtime', handleRealtime);
+    };
   }, [role, currentUser?.id, currentUser?.classAssigned]);
 
   // --- TIMETABLE / WEEKLY CALENDAR CRUD ---

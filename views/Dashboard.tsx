@@ -94,8 +94,8 @@ const AdminDashboard = ({
   const [pendingFeesCount, setPendingFeesCount] = useState(0);
   const [loading, setLoading] = useState(true);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  const loadData = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [s, st, lv, invs] = await Promise.all([
         db.getAll('students'),
@@ -108,11 +108,21 @@ const AdminDashboard = ({
       setLeaves(lv || []);
       setPendingFeesCount((invs || []).filter((i: any) => i.status !== 'Paid').length);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
-  useEffect(() => { loadData(); }, [loadData]);
+  useEffect(() => {
+    loadData();
+    const handleRealtime = (e: Event) => {
+      const col = (e as CustomEvent)?.detail?.payload?.collection;
+      if (['students', 'staff', 'leaveRequests', 'invoices'].includes(col)) {
+        loadData(true);
+      }
+    };
+    window.addEventListener('jois:realtime', handleRealtime);
+    return () => window.removeEventListener('jois:realtime', handleRealtime);
+  }, [loadData]);
 
   if (loading) return <LoadingState />;
 
@@ -359,7 +369,17 @@ const TeacherDashboard = ({
     }
   }, [currentUser]);
 
-  useEffect(() => { loadData(); }, [loadData]);
+  useEffect(() => {
+    loadData();
+    const handleRealtime = (e: Event) => {
+      const col = (e as CustomEvent)?.detail?.payload?.collection;
+      if (['students', 'attendanceLogs', 'attendanceRecords', 'leaveRequests'].includes(col)) {
+        loadData();
+      }
+    };
+    window.addEventListener('jois:realtime', handleRealtime);
+    return () => window.removeEventListener('jois:realtime', handleRealtime);
+  }, [loadData]);
 
   const handleRequestLeave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -527,8 +547,8 @@ const ParentDashboard = ({
   const [pendingFees, setPendingFees] = useState(0);
   const [loading, setLoading] = useState(true);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  const loadData = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const myChild = currentUser;
       setChild(myChild || null);
@@ -546,11 +566,21 @@ const ParentDashboard = ({
         ));
       }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [currentUser]);
 
-  useEffect(() => { loadData(); }, [loadData]);
+  useEffect(() => {
+    loadData();
+    const handleRealtime = (e: Event) => {
+      const col = (e as CustomEvent)?.detail?.payload?.collection;
+      if (['invoices', 'homework', 'students', 'attendanceLogs'].includes(col)) {
+        loadData(true);
+      }
+    };
+    window.addEventListener('jois:realtime', handleRealtime);
+    return () => window.removeEventListener('jois:realtime', handleRealtime);
+  }, [loadData]);
 
   if (loading) return <LoadingState />;
   if (!child) return (

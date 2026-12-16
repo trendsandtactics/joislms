@@ -15,18 +15,36 @@ import {
   WifiOff,
   Megaphone,
   CalendarDays,
-  ChevronRight
+  ChevronRight,
+  MessageSquare,
+  GraduationCap,
+  CalendarCheck,
+  FileText,
+  CreditCard,
+  Bus,
+  BellRing
 } from 'lucide-react';
 import { authFetch, db, getAuthToken } from '../services/persistence';
 import { JOIS_LOCAL_LOGO } from '../data/mockData';
 import { ToastType } from './Toast';
+import {
+  AlertPermissionState,
+  getAlertPermissionState,
+  hasSeededAlertsForUser,
+  hasSeenAlert,
+  initAlertTrackerForUser,
+  markAlertsSeen,
+  requestAlertPermission,
+  triggerDeviceAlert
+} from '../services/alertService';
 
 interface NotificationItem {
   id: string;
+  fingerprint?: string;
   title: string;
   subtitle: string;
   view: View;
-  type: 'announcement' | 'leave' | 'academics' | 'attendance' | 'document' | 'chat' | 'finance';
+  type: 'announcement' | 'leave' | 'academics' | 'attendance' | 'document' | 'chat' | 'finance' | 'transport';
   timestamp?: string;
   unread?: boolean;
   senderId?: string;
@@ -80,7 +98,23 @@ export const Header: React.FC<HeaderProps> = ({
   const [showNotifications, setShowNotifications] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [isLiveConnected, setIsLiveConnected] = useState(false);
+  const [alertPerm, setAlertPerm] = useState<AlertPermissionState>('prompt');
   const notifRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    initAlertTrackerForUser(currentUser?.id);
+    getAlertPermissionState().then(setAlertPerm).catch(() => {});
+  }, [currentUser?.id]);
+
+  const handleEnableAlerts = async () => {
+    const next = await requestAlertPermission();
+    setAlertPerm(next);
+    if (next === 'granted') {
+      showToast?.('Alerts Enabled', 'success', 'You will receive notifications for messages, announcements, leaves & academic updates.');
+    } else if (next === 'denied') {
+      showToast?.('Permission Blocked', 'info', 'Enable notifications for JOIS LMS in your device Settings.');
+    }
+  };
 
   const canSwitchRole = baseRole === UserRole.ADMIN || baseRole === UserRole.FOUNDER;
 
@@ -135,7 +169,7 @@ export const Header: React.FC<HeaderProps> = ({
     loadQuickData();
   }, [role, showNotifications]);
 
-  // Real-Time SSE Notification Stream
+  // Real-Time SSE Notification Stream + Reliable Feed Polling (Android / Serverless)
   useEffect(() => {
     const token = getAuthToken();
     if (!token || !isOnline) {
@@ -146,11 +180,101 @@ export const Header: React.FC<HeaderProps> = ({
     let cancelled = false;
     let controller = new AbortController();
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let feedTimer: ReturnType<typeof setInterval> | null = null;
+    let sseConnected = false;
 
     const resolveView = (raw?: string): View => {
       const values = Object.values(View) as string[];
       if (raw && values.includes(raw)) return raw as View;
       return View.DASHBOARD;
+    };
+
+    const buildNoteFromPayload = (payload: any): NotificationItem => {
+      const targetView = resolveView(payload.view);
+      return {
+        id: payload.id || payload.fingerprint || `live-${Date.now()}`,
+        fingerprint: payload.fingerprint || payload.id,
+        title: payload.category === 'chat' && !String(payload.title || '').startsWith('Message from ')
+          ? `Message from ${payload.title}`
+          : payload.title,
+        subtitle: payload.subtitle || '',
+        view: targetView,
+        type: (payload.category || 'announcement') as NotificationItem['type'],
+        timestamp: payload.timestamp,
+        unread: true,
+        senderId: payload.senderId,
+        senderName: payload.senderName,
+        senderRole: payload.senderRole
+      };
+    };
+
+    const deliverIncomingAlert = (payload: any, notifyDevice: boolean) => {
+      if (!payload?.title) return;
+      const fp = payload.fingerprint || payload.id;
+      if (fp && hasSeenAlert(fp)) return;
+
+      const newNote = buildNoteFromPayload(payload);
+      setNotifications(prev => [newNote, ...prev.filter(n => n.id !== newNote.id && (!fp || n.fingerprint !== fp))].slice(0, 25));
+
+      if (notifyDevice) {
+        showToast?.(newNote.title, 'info', newNote.subtitle);
+        triggerDeviceAlert({
+          id: newNote.id,
+          fingerprint: fp,
+          title: newNote.title,
+          body: newNote.subtitle,
+          category: newNote.type,
+          view: newNote.view,
+          senderId: newNote.senderId,
+          senderName: newNote.senderName,
+          senderRole: newNote.senderRole,
+          timestamp: newNote.timestamp
+        });
+      } else if (fp) {
+        markAlertsSeen([fp], currentUser?.id);
+      }
+    };
+
+    const pollFeed = async () => {
+      if (cancelled) return;
+      try {
+        const res = await authFetch('/api/notifications/feed?limit=25');
+        if (!res.ok) return;
+        const data = await res.json();
+        const items = Array.isArray(data?.items) ? data.items : [];
+        const alreadySeeded = hasSeededAlertsForUser(currentUser?.id);
+
+        if (!alreadySeeded) {
+          const allFps = items.map((it: any) => it.fingerprint || it.id).filter(Boolean);
+          markAlertsSeen(allFps, currentUser?.id);
+          const seedNotes = items.slice(0, 8).map((it: any) => ({
+            ...buildNoteFromPayload(it),
+            unread: it.category === 'chat'
+          }));
+          setNotifications(prev => {
+            const merged = [...prev];
+            for (const sn of seedNotes) {
+              if (!merged.some(m => m.id === sn.id || (sn.fingerprint && m.fingerprint === sn.fingerprint))) {
+                merged.push(sn);
+              }
+            }
+            return merged.slice(0, 25);
+          });
+          return;
+        }
+
+        let detectedNew = false;
+        for (const item of [...items].reverse()) {
+          const fp = item.fingerprint || item.id;
+          if (!fp || hasSeenAlert(fp)) continue;
+          detectedNew = true;
+          window.dispatchEvent(new CustomEvent('jois:realtime', { detail: { eventName: 'notification', payload: item } }));
+          deliverIncomingAlert(item, true);
+        }
+        if (detectedNew) {
+          getAlertPermissionState().then(setAlertPerm).catch(() => {});
+        }
+      } catch {}
     };
 
     const connectStream = async () => {
@@ -162,10 +286,12 @@ export const Header: React.FC<HeaderProps> = ({
           signal: controller.signal
         });
         if (!res.ok || !res.body) {
+          sseConnected = false;
           setIsLiveConnected(false);
           if (!cancelled) reconnectTimer = setTimeout(connectStream, 5000);
           return;
         }
+        sseConnected = true;
         setIsLiveConnected(true);
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
@@ -205,46 +331,51 @@ export const Header: React.FC<HeaderProps> = ({
                 continue;
               }
               if (eventName === 'notification' && payload.title) {
-                const targetView = resolveView(payload.view);
-                const newNote: NotificationItem = {
-                  id: payload.id || `live-${Date.now()}`,
-                  title: payload.category === 'chat' ? `Message from ${payload.title}` : payload.title,
-                  subtitle: payload.subtitle || '',
-                  view: targetView,
-                  type: payload.category || 'announcement',
-                  timestamp: payload.timestamp,
-                  unread: true,
-                  senderId: payload.senderId,
-                  senderName: payload.senderName,
-                  senderRole: payload.senderRole
-                };
-                setNotifications(prev => [newNote, ...prev.filter(n => n.id !== newNote.id)].slice(0, 20));
-                showToast?.(newNote.title, 'info', newNote.subtitle);
-                if (typeof document !== 'undefined' && document.hidden && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-                  try {
-                    new Notification(newNote.title, { body: newNote.subtitle });
-                  } catch {}
-                }
+                deliverIncomingAlert(payload, true);
               }
             } catch {}
           }
         }
       } catch {
+        sseConnected = false;
         setIsLiveConnected(false);
       }
 
       if (!cancelled) {
+        sseConnected = false;
         setIsLiveConnected(false);
         reconnectTimer = setTimeout(connectStream, 5000);
       }
     };
 
+    pollFeed();
     connectStream();
+
+    let tick = 0;
+    feedTimer = setInterval(() => {
+      tick += 1;
+      // Poll every 10s when SSE is down (e.g. Vercel serverless / mobile), or every 30s as backup
+      if (!sseConnected || tick % 3 === 0) {
+        pollFeed();
+      }
+    }, 10000);
+
+    const handleVisibilityOrOnline = () => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        pollFeed();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityOrOnline);
+    window.addEventListener('online', handleVisibilityOrOnline);
 
     return () => {
       cancelled = true;
+      sseConnected = false;
       setIsLiveConnected(false);
       if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (feedTimer) clearInterval(feedTimer);
+      document.removeEventListener('visibilitychange', handleVisibilityOrOnline);
+      window.removeEventListener('online', handleVisibilityOrOnline);
       controller.abort();
     };
   }, [currentUser?.id, role, isOnline]);
@@ -479,42 +610,71 @@ export const Header: React.FC<HeaderProps> = ({
                   </div>
                 </div>
                 <div className="max-h-72 overflow-y-auto divide-y divide-slate-50">
+                  {alertPerm !== 'granted' && alertPerm !== 'unsupported' && (
+                    <div className="p-3 bg-blue-50/80 border-b border-blue-100 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <BellRing className="w-4 h-4 text-blue-600 shrink-0" />
+                        <p className="text-[11px] font-bold text-blue-900 truncate">
+                          {alertPerm === 'denied' ? 'Notifications blocked in settings' : 'Enable phone alert popups'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleEnableAlerts}
+                        className="px-2.5 py-1 rounded-lg bg-blue-600 text-white text-[10px] font-black uppercase tracking-wider shrink-0 hover:bg-blue-700"
+                      >
+                        Enable
+                      </button>
+                    </div>
+                  )}
                   {notifications.length === 0 ? (
                     <div className="p-6 text-center text-xs text-slate-400 font-medium">All caught up!</div>
                   ) : (
-                    notifications.map(n => (
-                      <button
-                        key={n.id}
-                        onClick={() => {
-                          setNotifications(prev => prev.map(item => item.id === n.id ? { ...item, unread: false } : item));
-                          if (!allowedViews || allowedViews.includes(n.view)) {
-                            onNavigate?.(n.view);
-                            if (n.type === 'chat' && n.senderId) {
-                              setTimeout(() => {
-                                window.dispatchEvent(new CustomEvent('jois:open-chat', {
-                                  detail: { id: n.senderId, name: n.senderName || n.title, role: n.senderRole || 'User' }
-                                }));
-                              }, 50);
+                    notifications.map(n => {
+                      const iconBadge = (() => {
+                        switch (n.type) {
+                          case 'chat': return { cls: 'bg-indigo-50 text-indigo-600', icon: <MessageSquare className="w-4 h-4" /> };
+                          case 'leave': return { cls: 'bg-amber-50 text-amber-600', icon: <CalendarDays className="w-4 h-4" /> };
+                          case 'academics': return { cls: 'bg-emerald-50 text-emerald-600', icon: <GraduationCap className="w-4 h-4" /> };
+                          case 'attendance': return { cls: 'bg-cyan-50 text-cyan-600', icon: <CalendarCheck className="w-4 h-4" /> };
+                          case 'document': return { cls: 'bg-purple-50 text-purple-600', icon: <FileText className="w-4 h-4" /> };
+                          case 'finance': return { cls: 'bg-rose-50 text-rose-600', icon: <CreditCard className="w-4 h-4" /> };
+                          case 'transport': return { cls: 'bg-orange-50 text-orange-600', icon: <Bus className="w-4 h-4" /> };
+                          default: return { cls: 'bg-blue-50 text-blue-600', icon: <Megaphone className="w-4 h-4" /> };
+                        }
+                      })();
+                      return (
+                        <button
+                          key={n.id}
+                          onClick={() => {
+                            setNotifications(prev => prev.map(item => item.id === n.id ? { ...item, unread: false } : item));
+                            if (!allowedViews || allowedViews.includes(n.view)) {
+                              onNavigate?.(n.view);
+                              if (n.type === 'chat' && n.senderId) {
+                                setTimeout(() => {
+                                  window.dispatchEvent(new CustomEvent('jois:open-chat', {
+                                    detail: { id: n.senderId, name: n.senderName || n.title, role: n.senderRole || 'User' }
+                                  }));
+                                }, 50);
+                              }
                             }
-                          }
-                          setShowNotifications(false);
-                        }}
-                        className={`w-full p-3.5 text-left hover:bg-slate-50 flex items-start gap-3 transition-colors ${n.unread ? 'bg-blue-50/40' : ''}`}
-                      >
-                        <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                          n.type === 'leave' ? 'bg-amber-50 text-amber-600' : 'bg-blue-50 text-blue-600'
-                        }`}>
-                          {n.type === 'leave' ? <CalendarDays className="w-4 h-4" /> : <Megaphone className="w-4 h-4" />}
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-1">
-                            <p className="text-xs font-bold text-slate-900 truncate">{n.title}</p>
-                            {n.unread && <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />}
+                            setShowNotifications(false);
+                          }}
+                          className={`w-full p-3.5 text-left hover:bg-slate-50 flex items-start gap-3 transition-colors ${n.unread ? 'bg-blue-50/40' : ''}`}
+                        >
+                          <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${iconBadge.cls}`}>
+                            {iconBadge.icon}
                           </div>
-                          <p className="text-[10px] font-medium text-slate-400 mt-0.5 truncate">{n.subtitle}</p>
-                        </div>
-                      </button>
-                    ))
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-1">
+                              <p className="text-xs font-bold text-slate-900 truncate">{n.title}</p>
+                              {n.unread && <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />}
+                            </div>
+                            <p className="text-[10px] font-medium text-slate-400 mt-0.5 truncate">{n.subtitle}</p>
+                          </div>
+                        </button>
+                      );
+                    })
                   )}
                 </div>
               </div>

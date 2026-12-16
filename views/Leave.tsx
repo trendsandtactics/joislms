@@ -27,8 +27,8 @@ export const Leave: React.FC<LeaveProps> = ({ role, showToast, currentUser }) =>
 
   const isParent = role === UserRole.PARENT;
 
-  const loadLeaveRequests = useCallback(async () => {
-    setLoading(true);
+  const loadLeaveRequests = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [data, staffData, studentsData] = await Promise.all([
         db.getAll('leaveRequests'),
@@ -50,14 +50,24 @@ export const Leave: React.FC<LeaveProps> = ({ role, showToast, currentUser }) =>
     } catch (error) {
       console.error('Failed to load leave requests:', error);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [isParent, currentUser]);
 
   useEffect(() => {
     loadLeaveRequests();
-    const sub = db.subscribe('leaveRequests', () => { loadLeaveRequests(); });
-    return () => { sub.unsubscribe(); };
+    const sub = db.subscribe('leaveRequests', () => { loadLeaveRequests(true); });
+    const handleRealtime = (e: Event) => {
+      const col = (e as CustomEvent)?.detail?.payload?.collection;
+      if (col === 'leaveRequests') {
+        loadLeaveRequests(true);
+      }
+    };
+    window.addEventListener('jois:realtime', handleRealtime);
+    return () => {
+      sub.unsubscribe();
+      window.removeEventListener('jois:realtime', handleRealtime);
+    };
   }, [loadLeaveRequests]);
 
   const handleCreateRequest = async (e: React.FormEvent) => {

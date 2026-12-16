@@ -794,9 +794,11 @@ app.post('/api/auth/change-password', requireAuth, async (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
-// Real-Time Notification SSE Hub (Scoped per Role & Family/Class)
+// Real-Time Notification SSE Hub & Polling Feed (Scoped per Role & Family/Class)
 // ---------------------------------------------------------------------------
 const sseClients = new Set();
+const recentNotificationLog = [];
+const MAX_RECENT_NOTIFICATIONS = 200;
 
 function writeSseEvent(res, eventName, data) {
   try {
@@ -809,37 +811,44 @@ async function shouldReceiveNotification(clientUser, payload) {
   if (payload.actorId && clientUser.id === payload.actorId) return false;
 
   const role = clientUser.role;
+  const userIds = getUserIdentifiers(clientUser);
   if (payload.type === 'permissions_updated') return true;
 
   if (payload.collection === 'chats') {
-    const ids = getUserIdentifiers(clientUser);
-    return ids.has(payload.receiverId) || payload.receiverId === 'ALL' || String(payload.receiverId || '').startsWith('GROUP_');
+    if (payload.senderId && userIds.has(payload.senderId)) return false;
+    return userIds.has(payload.receiverId) || payload.receiverId === 'ALL' || String(payload.receiverId || '').startsWith('GROUP_');
   }
 
   if (ADMIN_ROLES.has(role)) return true;
 
   if (role === 'Bus Manager') {
+    if (payload.staffId && userIds.has(payload.staffId)) return true;
     return ['notices', 'announcements', 'buses'].includes(payload.collection);
   }
 
   if (role === 'Teacher') {
+    if (payload.staffId) {
+      return userIds.has(payload.staffId);
+    }
     if (clientUser.classAssigned && payload.program && payload.program !== 'All' && payload.program !== clientUser.classAssigned) {
       return false;
     }
-    return ['announcements', 'notices', 'homework', 'timetable', 'results', 'leaveRequests', 'attendanceRecords', 'certificates'].includes(payload.collection);
+    return ['announcements', 'notices', 'homework', 'timetable', 'results', 'leaveRequests', 'attendanceRecords', 'certificates', 'buses'].includes(payload.collection);
   }
 
   if (role === 'Parent') {
     const childIds = await getParentStudentIds(clientUser);
-    const parentIds = getUserIdentifiers(clientUser);
 
     if (payload.studentId) {
       return childIds.has(payload.studentId);
     }
-    if (payload.parentId && parentIds.has(payload.parentId)) {
+    if (payload.parentId && userIds.has(payload.parentId)) {
       return true;
     }
-    if (['announcements', 'notices', 'homework', 'timetable'].includes(payload.collection)) {
+    if (payload.collection === 'buses') {
+      return true;
+    }
+    if (['announcements', 'notices', 'homework', 'timetable', 'results'].includes(payload.collection)) {
       if (!payload.program || payload.program === 'All') return true;
       const children = (await fetchCollectionRaw('students')).filter(s => childIds.has(s.id));
       const programs = new Set(children.map(c => c.program).filter(Boolean));
@@ -853,12 +862,28 @@ async function shouldReceiveNotification(clientUser, payload) {
 }
 
 async function emitRealtimeNotification(payload) {
-  if (sseClients.size === 0) return;
   const event = {
-    id: `NTF-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    timestamp: new Date().toISOString(),
+    id: payload.id || `NTF-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    fingerprint: payload.fingerprint || payload.id || `${payload.collection || 'evt'}-${Date.now()}`,
+    timestamp: payload.timestamp || new Date().toISOString(),
     ...payload
   };
+
+  if (event.type === 'notification') {
+    if (event.entityKey) {
+      for (let i = recentNotificationLog.length - 1; i >= 0; i--) {
+        if (recentNotificationLog[i].entityKey === event.entityKey) {
+          recentNotificationLog.splice(i, 1);
+        }
+      }
+    }
+    recentNotificationLog.unshift(event);
+    if (recentNotificationLog.length > MAX_RECENT_NOTIFICATIONS) {
+      recentNotificationLog.length = MAX_RECENT_NOTIFICATIONS;
+    }
+  }
+
+  if (sseClients.size === 0) return;
   for (const client of Array.from(sseClients)) {
     try {
       if (await shouldReceiveNotification(client.user, event)) {
@@ -868,28 +893,38 @@ async function emitRealtimeNotification(payload) {
   }
 }
 
-function buildCollectionNotification(collection, method, item, actor) {
+function buildCollectionNotification(collection, method, item, actor, changedKeys = null) {
   const actorId = actor?.id;
+  if (!item || typeof item !== 'object') return null;
+
   switch (collection) {
-    case 'announcements':
-      if (method !== 'POST') return null;
+    case 'announcements': {
+      if (method === 'PUT' && Array.isArray(changedKeys)) {
+        const meaningful = changedKeys.some(k => !['readBy', 'likes', 'updatedAt'].includes(k));
+        if (!meaningful) return null;
+      } else if (method !== 'POST') {
+        return null;
+      }
       return {
         type: 'notification',
         collection,
         category: 'announcement',
-        title: item.title || 'New Announcement',
+        entityKey: `announcements:${item.id}`,
+        fingerprint: `anc-${item.id}-${method === 'POST' ? 'new' : (item.updatedAt || Date.now())}`,
+        title: method === 'POST' ? (item.title || 'New Announcement') : `Announcement Updated: ${item.title || 'Notice'}`,
         subtitle: item.classId || item.class_id || 'All Classes',
         program: item.classId || item.class_id || 'All',
         view: 'Messages',
-        actorId
+        actorId: actorId || item.createdBy
       };
+    }
     case 'notices':
-      if (method !== 'POST') return null;
       return {
         type: 'notification',
         collection,
         category: 'announcement',
-        title: item.title || 'New Bulletin',
+        fingerprint: `ntc-${item.id}-${method}-${item.date || item.title || ''}`,
+        title: method === 'POST' ? (item.title || 'New Bulletin') : `Bulletin Updated: ${item.title || 'Notice'}`,
         subtitle: item.targetGroup || 'All',
         program: item.targetGroup || 'All',
         view: 'Messages',
@@ -900,18 +935,22 @@ function buildCollectionNotification(collection, method, item, actor) {
         type: 'notification',
         collection,
         category: 'academics',
+        entityKey: `homework:${item.id}`,
+        fingerprint: `hw-${item.id}-${item.status || ''}-${item.dueDate || ''}-${item.title || ''}`,
         title: method === 'POST' ? `New Homework: ${item.title || item.subject || 'Assignment'}` : `Homework Updated: ${item.title || 'Assignment'}`,
         subtitle: `${item.subject || 'Subject'} • ${item.program || 'All'}`,
         program: item.program || 'All',
         studentId: item.studentId || undefined,
         view: 'Academics',
-        actorId
+        actorId: actorId || item.assignedBy
       };
     case 'timetable':
       return {
         type: 'notification',
         collection,
         category: 'academics',
+        entityKey: `timetable:${item.id}`,
+        fingerprint: `tt-${item.id}-${item.dayOfWeek || ''}-${item.time || ''}-${item.subject || ''}-${item.status || ''}`,
         title: method === 'POST' ? `Schedule Added: ${item.subject || 'Class'}` : `Schedule Updated: ${item.subject || 'Class'}`,
         subtitle: `${item.dayOfWeek || 'Weekly'} • ${item.time || ''} (${item.program || 'All'})`.trim(),
         program: item.program || 'All',
@@ -923,6 +962,8 @@ function buildCollectionNotification(collection, method, item, actor) {
         type: 'notification',
         collection,
         category: 'academics',
+        entityKey: `results:${item.id}`,
+        fingerprint: `res-${item.id}-${item.score ?? ''}-${item.grade || ''}-${item.term || ''}`,
         title: method === 'POST' ? `Assessment Published: ${item.subject || 'Score'}` : `Assessment Updated: ${item.subject || 'Score'}`,
         subtitle: `${item.studentName || 'Student'} • ${item.term || ''} (${item.grade || ''})`.trim(),
         program: item.program,
@@ -935,23 +976,39 @@ function buildCollectionNotification(collection, method, item, actor) {
         type: 'notification',
         collection,
         category: 'leave',
+        entityKey: `leaveRequests:${item.id}`,
+        fingerprint: `lv-${item.id}-${item.status || 'Pending'}`,
         title: method === 'POST'
           ? `Leave Request: ${item.studentName || item.staffName || 'Member'}`
           : `Leave ${item.status || 'Updated'}: ${item.studentName || item.staffName || 'Member'}`,
         subtitle: `${item.startDate || ''} to ${item.endDate || ''}`.trim(),
         studentId: item.studentId,
+        staffId: item.staffId,
         parentId: item.parentId,
         view: 'Leave Requests',
-        actorId
+        actorId: actorId || (item.status === 'Pending' ? (item.staffId || item.parentId) : undefined)
       };
     case 'attendanceRecords':
-      if (method !== 'POST') return null;
       return {
         type: 'notification',
         collection,
         category: 'attendance',
+        fingerprint: `attrec-${item.id}-${item.status || ''}-${item.present ?? 0}-${item.absent ?? 0}-${item.late ?? 0}`,
         title: `Attendance Saved (${item.date || 'Today'})`,
         subtitle: `${item.present ?? 0} Present • ${item.absent ?? 0} Absent`,
+        view: 'Attendance',
+        actorId
+      };
+    case 'attendanceLogs':
+      if (!item.studentId) return null;
+      return {
+        type: 'notification',
+        collection,
+        category: 'attendance',
+        fingerprint: `attlog-${item.id}-${item.status || ''}-${item.date || ''}`,
+        title: `Attendance Marked: ${item.status || 'Updated'}`,
+        subtitle: `Date: ${item.date || 'Today'}`,
+        studentId: item.studentId,
         view: 'Attendance',
         actorId
       };
@@ -960,6 +1017,8 @@ function buildCollectionNotification(collection, method, item, actor) {
         type: 'notification',
         collection,
         category: 'document',
+        entityKey: `certificates:${item.id}`,
+        fingerprint: `cert-${item.id}-${item.status || 'Pending'}`,
         title: method === 'POST' ? `Document Request: ${item.type || 'Certificate'}` : `Document ${item.status || 'Updated'}`,
         subtitle: item.studentName || 'Student',
         studentId: item.studentId,
@@ -975,12 +1034,14 @@ function buildCollectionNotification(collection, method, item, actor) {
         type: 'notification',
         collection,
         category: 'chat',
+        fingerprint: `chat-${item.id}`,
         title: `${item.senderName || 'JOIS User'}`,
         subtitle: hasPdf ? 'Sent an encrypted PDF document' : hasAtt ? 'Sent an encrypted attachment' : (item.type === 'Broadcast' ? 'Broadcast Message' : 'New encrypted message'),
         senderId: item.senderId,
         senderName: item.senderName,
         senderRole: item.senderRole,
         receiverId: item.receiverId,
+        timestamp: item.timestamp || item.createdAt || new Date().toISOString(),
         view: 'Messages',
         actorId
       };
@@ -990,16 +1051,115 @@ function buildCollectionNotification(collection, method, item, actor) {
         type: 'notification',
         collection,
         category: 'finance',
-        title: item.status === 'Paid' ? `Fee Payment Received` : `Fee Invoice Updated`,
-        subtitle: `${item.studentName || 'Student'} • ${item.type || 'Fee'}`,
+        entityKey: `invoices:${item.id}`,
+        fingerprint: `inv-${item.id}-${item.status || 'Pending'}`,
+        title: method === 'POST'
+          ? `New Fee Invoice: ${item.type || 'Fee'}`
+          : (item.status === 'Paid' ? 'Fee Payment Received' : `Fee Invoice Updated`),
+        subtitle: `${item.studentName || 'Student'} • ₹${Number(item.amount || 0).toLocaleString('en-IN')}`,
         studentId: item.studentId,
         view: 'Finance',
         actorId
       };
+    case 'buses':
+      return {
+        type: 'notification',
+        collection,
+        category: 'transport',
+        entityKey: `buses:${item.id}`,
+        fingerprint: `bus-${item.id}-${item.status || ''}-${item.nextStop || ''}`,
+        title: method === 'POST' ? `Bus Route Added: ${item.route || item.id}` : `Bus Update: ${item.route || item.id}`,
+        subtitle: `${item.status || 'Updated'}${item.nextStop ? ` • Next: ${item.nextStop}` : ''}`,
+        view: 'Bus Tracking',
+        actorId
+      };
+    case 'students': {
+      if (method === 'PUT' && Array.isArray(changedKeys)) {
+        const meaningful = changedKeys.some(k => ['program', 'feesStatus', 'busRoute', 'attendance'].includes(k));
+        if (!meaningful) return null;
+      } else if (method !== 'POST') {
+        return null;
+      }
+      return {
+        type: 'notification',
+        collection,
+        category: 'academics',
+        fingerprint: `stu-${item.id}-${method}-${item.program || ''}-${item.feesStatus || ''}-${item.busRoute || ''}`,
+        title: method === 'POST' ? `New Student Enrolled: ${item.name || 'Student'}` : `Student Record Updated: ${item.name || 'Student'}`,
+        subtitle: `${item.program || 'Class'} • Fees: ${item.feesStatus || 'Pending'}`,
+        program: item.program,
+        studentId: item.id,
+        view: 'Students',
+        actorId
+      };
+    }
     default:
       return null;
   }
 }
+
+app.get('/api/notifications/feed', requireAuth, async (req, res) => {
+  await ensureDb();
+  const limit = Math.min(50, Math.max(5, parseInt(String(req.query.limit || '30'), 10) || 30));
+  const candidates = [];
+  const seenFingerprints = new Set();
+
+  const pushIfAllowed = async (evt) => {
+    if (!evt || !evt.fingerprint || seenFingerprints.has(evt.fingerprint)) return;
+    if (await shouldReceiveNotification(req.user, evt)) {
+      seenFingerprints.add(evt.fingerprint);
+      candidates.push(evt);
+    }
+  };
+
+  for (const evt of recentNotificationLog) {
+    await pushIfAllowed(evt);
+    if (candidates.length >= limit) break;
+  }
+
+  const collectionsToScan = [
+    { name: 'chats', method: 'POST', tail: 15 },
+    { name: 'announcements', method: 'POST', tail: 8 },
+    { name: 'notices', method: 'POST', tail: 8 },
+    { name: 'leaveRequests', method: 'PUT', tail: 10 },
+    { name: 'homework', method: 'POST', tail: 8 },
+    { name: 'timetable', method: 'POST', tail: 8 },
+    { name: 'results', method: 'POST', tail: 8 },
+    { name: 'certificates', method: 'PUT', tail: 8 },
+    { name: 'invoices', method: 'PUT', tail: 8 },
+    { name: 'attendanceLogs', method: 'POST', tail: 10 },
+    { name: 'buses', method: 'PUT', tail: 6 }
+  ];
+
+  const userIds = getUserIdentifiers(req.user);
+
+  await Promise.all(collectionsToScan.map(async ({ name, method, tail }) => {
+    try {
+      const rows = await fetchCollectionRaw(name);
+      const scoped = await filterCollectionForUser(name, rows, req.user);
+      const recentRows = scoped.slice(-tail).reverse();
+      for (const row of recentRows) {
+        if (name === 'chats') {
+          if (row.isRead || userIds.has(row.senderId)) continue;
+        }
+        const effectiveMethod = (name === 'leaveRequests' || name === 'certificates' || name === 'invoices')
+          ? (row.status === 'Pending' ? 'POST' : 'PUT')
+          : method;
+        const note = buildCollectionNotification(name, effectiveMethod, row, null);
+        if (note) {
+          await pushIfAllowed({
+            id: note.fingerprint,
+            timestamp: row.timestamp || row.updatedAt || row.createdAt || row.requestDate || row.date || new Date().toISOString(),
+            ...note
+          });
+        }
+      }
+    } catch {}
+  }));
+
+  candidates.sort((a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime());
+  res.json({ items: candidates.slice(0, limit), serverTime: new Date().toISOString() });
+});
 
 app.get('/api/notifications/stream', requireAuth, (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
@@ -1518,15 +1678,17 @@ app.put('/api/:collection/:id', requireAuth, async (req, res) => {
     memStore[idx] = { ...memStore[idx], ...cleanUpdates };
   }
 
+  const changedKeys = Object.keys(cleanUpdates || {});
+
   if (!isDbConnected || !pool) {
-    const note = buildCollectionNotification(collection, 'PUT', mergedForNote, req.user);
+    const note = buildCollectionNotification(collection, 'PUT', mergedForNote, req.user, changedKeys);
     if (note) emitRealtimeNotification(note);
     return res.json({ success: true, id, fallbackMode: true });
   }
 
   try {
     await updateItemColumns(table, id, cleanUpdates);
-    const note = buildCollectionNotification(collection, 'PUT', mergedForNote, req.user);
+    const note = buildCollectionNotification(collection, 'PUT', mergedForNote, req.user, changedKeys);
     if (note) emitRealtimeNotification(note);
     res.json({ success: true, id });
   } catch (error) {

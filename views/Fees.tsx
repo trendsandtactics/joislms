@@ -132,8 +132,8 @@ export const Fees: React.FC<FeesProps> = ({ role, showToast, currentUser }) => {
 
   const isParent = role === UserRole.PARENT;
 
-  const loadData = useCallback(async () => {
-    setSyncing(true);
+  const loadData = useCallback(async (silent = false) => {
+    if (!silent) setSyncing(true);
     try {
       const [invs, stds, staffList] = await Promise.all([db.getAll('invoices'), db.getAll('students'), db.getAll('staff')]);
       setInvoices(invs || []);
@@ -145,7 +145,7 @@ export const Fees: React.FC<FeesProps> = ({ role, showToast, currentUser }) => {
     } catch (err) {
       console.error('Finance fetch error:', err);
     } finally {
-      setSyncing(false);
+      if (!silent) setSyncing(false);
     }
   }, []);
 
@@ -155,6 +155,14 @@ export const Fees: React.FC<FeesProps> = ({ role, showToast, currentUser }) => {
       const savedMatrix = localStorage.getItem('JOIS_FEE_MATRIX_V2');
       if (savedMatrix) setMatrix(JSON.parse(savedMatrix));
     } catch {}
+    const handleRealtime = (e: Event) => {
+      const col = (e as CustomEvent)?.detail?.payload?.collection;
+      if (col === 'invoices' || col === 'students') {
+        loadData(true);
+      }
+    };
+    window.addEventListener('jois:realtime', handleRealtime);
+    return () => window.removeEventListener('jois:realtime', handleRealtime);
   }, [loadData]);
 
   const getBreakdownForStudent = useCallback((student: Student) => {

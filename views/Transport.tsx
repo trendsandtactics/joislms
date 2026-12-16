@@ -71,7 +71,17 @@ export const Transport: React.FC<TransportProps> = ({ role, showToast }) => {
     setStudents(allStudents || []);
   }, []);
 
-  useEffect(() => { loadTransport(); }, [loadTransport]);
+  useEffect(() => {
+    loadTransport();
+    const handleRealtime = (e: Event) => {
+      const col = (e as CustomEvent)?.detail?.payload?.collection;
+      if (col === 'buses' || col === 'students') {
+        loadTransport();
+      }
+    };
+    window.addEventListener('jois:realtime', handleRealtime);
+    return () => window.removeEventListener('jois:realtime', handleRealtime);
+  }, [loadTransport]);
 
   useEffect(() => {
     const interval = setInterval(() => {

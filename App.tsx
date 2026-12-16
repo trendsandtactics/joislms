@@ -19,6 +19,14 @@ import { Toast, ToastMessage, ToastType } from './components/Toast';
 import { UserRole, View, ProgramType } from './types';
 import { authFetch, clearAllClientData, db, getAuthToken } from './services/persistence';
 import { cryptoService } from './services/cryptoService';
+import {
+  clearAndroidBackgroundSession,
+  initAlertTrackerForUser,
+  isNativeAndroid,
+  listenForAlertTaps,
+  requestAlertPermission,
+  syncAndroidBackgroundSession
+} from './services/alertService';
 
 const PERMISSIONS_KEY = 'JOIS_ROLE_PERMISSIONS_V2';
 
@@ -125,8 +133,13 @@ function App() {
         setUser(safeUser);
         setRole(verifiedRole);
         setBaseRole((savedBase && (verifiedRole === UserRole.ADMIN || verifiedRole === UserRole.FOUNDER)) ? savedBase : verifiedRole);
+        initAlertTrackerForUser(safeUser?.id);
         setIsAuthenticated(true);
         syncPermissionsFromServer();
+        syncAndroidBackgroundSession(safeUser, verifiedRole);
+        if (isNativeAndroid()) {
+          requestAlertPermission().catch(() => {});
+        }
       } catch {
         clearAllClientData();
       }
@@ -138,6 +151,7 @@ function App() {
       if (reason && reason !== 'Authentication required') {
         setSessionError(reason);
       }
+      clearAndroidBackgroundSession();
       setIsAuthenticated(false);
       setUser(null);
       setCurrentView(View.DASHBOARD);
@@ -188,9 +202,14 @@ function App() {
     setBaseRole(userRole);
     setSessionError('');
     setCurrentView(View.DASHBOARD);
+    initAlertTrackerForUser(safeUser?.id);
     setIsAuthenticated(true);
     localStorage.setItem('JOIS_AUTH_SESSION', JSON.stringify({ user: safeUser, role: userRole, baseRole: userRole }));
     syncPermissionsFromServer();
+    syncAndroidBackgroundSession(safeUser, userRole);
+    if (isNativeAndroid()) {
+      requestAlertPermission().catch(() => {});
+    }
     showToast(`Welcome back, ${safeUser.name || safeUser.firstName}`, 'success');
   };
 
@@ -228,6 +247,7 @@ function App() {
     try {
       await authFetch('/api/auth/logout', { method: 'POST' });
     } catch {}
+    clearAndroidBackgroundSession();
     setIsAuthenticated(false);
     setUser(null);
     setCurrentView(View.DASHBOARD);
@@ -307,6 +327,39 @@ function App() {
       };
     }
   }, [showToast]);
+
+  // Handle tapping native Android notifications to open exact section or chat thread
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    let cleanup: (() => void) | undefined;
+    listenForAlertTaps((action) => {
+      const validViews = Object.values(View) as string[];
+      const targetView = action.view && validViews.includes(action.view) ? (action.view as View) : View.DASHBOARD;
+      const allowed = permissions[role] || DEFAULT_PERMISSIONS[role] || [View.DASHBOARD];
+      if (allowed.includes(targetView)) {
+        setCurrentView(targetView);
+        setIsMobileMenuOpen(false);
+        if (action.category === 'chat' && action.senderId) {
+          setTimeout(() => {
+            window.dispatchEvent(
+              new CustomEvent('jois:open-chat', {
+                detail: {
+                  id: action.senderId,
+                  name: action.senderName || 'User',
+                  role: action.senderRole || 'User'
+                }
+              })
+            );
+          }, 120);
+        }
+      }
+    }).then((fn) => {
+      cleanup = fn;
+    });
+    return () => {
+      cleanup?.();
+    };
+  }, [isAuthenticated, role, permissions]);
 
   const handleRoleChange = (newRole: UserRole) => {
     if (baseRole !== UserRole.ADMIN && baseRole !== UserRole.FOUNDER) {

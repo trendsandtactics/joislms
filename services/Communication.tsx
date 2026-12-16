@@ -185,7 +185,8 @@ export const Communication: React.FC<CommunicationProps> = ({ role, currentUser,
   useEffect(() => {
     const handleRealtime = (e: Event) => {
       const detail = (e as CustomEvent)?.detail;
-      if (detail?.payload?.collection === 'chats' || detail?.eventName === 'chat_read') {
+      const col = detail?.payload?.collection;
+      if (col === 'chats' || col === 'announcements' || col === 'notices' || detail?.eventName === 'chat_read') {
         loadData();
       }
     };

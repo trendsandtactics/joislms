@@ -1,8 +1,19 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { UserRole, View } from '../types';
-import { Shield, Save, PenTool, Upload, Smartphone, Database, CheckCircle2, AlertCircle, RefreshCw, RotateCcw, Loader2, CheckSquare } from 'lucide-react';
+import { Shield, Save, PenTool, Upload, Smartphone, Database, CheckCircle2, AlertCircle, RefreshCw, RotateCcw, Loader2, CheckSquare, BellRing } from 'lucide-react';
 import { db } from '../services/persistence';
 import { ToastType } from '../components/Toast';
+import {
+  AlertPermissionState,
+  clearAndroidBackgroundSession,
+  getAlertPermissionState,
+  isAlertsEnabled,
+  isNativeAndroid,
+  requestAlertPermission,
+  sendTestAlert,
+  setAlertsEnabled,
+  syncAndroidBackgroundSession
+} from '../services/alertService';
 
 const FEATURE_LABELS: Partial<Record<View, string>> = {
   [View.DASHBOARD]: 'Home',
@@ -65,6 +76,58 @@ export const Settings: React.FC<SettingsProps> = ({
   const [health, setHealth] = useState<{ checking: boolean; mysqlConnected?: boolean; database?: string; error?: string }>({ checking: false });
   const [draftPermissions, setDraftPermissions] = useState<Record<UserRole, View[]>>(permissions);
   const [savingPermissions, setSavingPermissions] = useState(false);
+  const [alertsOn, setAlertsOn] = useState<boolean>(() => isAlertsEnabled());
+  const [alertPerm, setAlertPerm] = useState<AlertPermissionState>('prompt');
+  const [testingAlert, setTestingAlert] = useState(false);
+
+  useEffect(() => {
+    getAlertPermissionState().then(setAlertPerm).catch(() => {});
+  }, []);
+
+  const handleToggleAlerts = async () => {
+    const next = !alertsOn;
+    setAlertsOn(next);
+    setAlertsEnabled(next);
+    if (next) {
+      const perm = await requestAlertPermission();
+      setAlertPerm(perm);
+      if (currentUser) {
+        await syncAndroidBackgroundSession(currentUser, role);
+      }
+      showToast?.('Device Alerts Enabled', 'success', 'Alerts are active for messages, announcements, leaves, and academics.');
+    } else {
+      await clearAndroidBackgroundSession();
+      showToast?.('Device Alerts Paused', 'info', 'System notifications paused on this device.');
+    }
+  };
+
+  const handleRequestAlertPermission = async () => {
+    const perm = await requestAlertPermission();
+    setAlertPerm(perm);
+    if (perm === 'granted') {
+      showToast?.('Permission Granted', 'success', 'Device notifications are now enabled.');
+    } else {
+      showToast?.('Permission Required', 'info', 'Please allow notifications for JOIS LMS in Android App Info -> Notifications.');
+    }
+  };
+
+  const handleSendTestAlert = async () => {
+    setTestingAlert(true);
+    try {
+      if (alertPerm !== 'granted') {
+        const perm = await requestAlertPermission();
+        setAlertPerm(perm);
+      }
+      const shown = await sendTestAlert();
+      if (shown) {
+        showToast?.('Test Alert Sent', 'success', 'Check your notification shade for the JOIS LMS alert.');
+      } else {
+        showToast?.('In-App Alert Active', 'info', isNativeAndroid() ? 'Allow notifications in Android settings to show system popups.' : 'In-app toast alerts are active; allow browser notifications for background alerts.');
+      }
+    } finally {
+      setTestingAlert(false);
+    }
+  };
 
   useEffect(() => {
     setSignaturePreview(currentUser?.signature);
@@ -226,6 +289,60 @@ export const Settings: React.FC<SettingsProps> = ({
                 Privacy Policy
               </a>
             )}
+          </div>
+
+          {/* Mobile & Push Alerts Card */}
+          <div className="md:col-span-2 flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl bg-blue-50/60 border border-blue-100">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
+                <BellRing className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="font-bold text-slate-800 text-sm">Android & Device Alerts</h3>
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
+                    !alertsOn
+                      ? 'bg-slate-200 text-slate-600'
+                      : alertPerm === 'granted'
+                      ? 'bg-emerald-100 text-emerald-700'
+                      : 'bg-amber-100 text-amber-700'
+                  }`}>
+                    {!alertsOn ? 'Paused' : alertPerm === 'granted' ? 'Active' : alertPerm === 'denied' ? 'Blocked' : 'Permission Needed'}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Instant alerts for new messages, announcements, leave approvals, homework, timetable, results, attendance, documents & bus updates.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              {alertPerm !== 'granted' && alertPerm !== 'unsupported' && (
+                <button
+                  type="button"
+                  onClick={handleRequestAlertPermission}
+                  className="px-3.5 py-2 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700"
+                >
+                  Allow Alerts
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleSendTestAlert}
+                disabled={testingAlert}
+                className="px-3.5 py-2 bg-white border border-slate-200 text-slate-700 rounded-xl text-xs font-bold hover:bg-slate-50 disabled:opacity-50"
+              >
+                {testingAlert ? 'Sending...' : 'Test Alert'}
+              </button>
+              <button
+                type="button"
+                aria-label="Toggle device alerts"
+                aria-pressed={alertsOn}
+                onClick={handleToggleAlerts}
+                className={`relative w-12 h-6 rounded-full transition-colors duration-200 ${alertsOn ? 'bg-blue-600' : 'bg-slate-300'}`}
+              >
+                <span className={`absolute top-1 left-1 bg-white w-4 h-4 rounded-full shadow-sm transition-transform duration-200 ${alertsOn ? 'translate-x-6' : 'translate-x-0'}`} />
+              </button>
+            </div>
           </div>
         </div>
 

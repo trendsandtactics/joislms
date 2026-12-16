@@ -114,8 +114,8 @@ export const Attendance: React.FC<AttendanceProps> = ({ role, currentUser, showT
   const canManage = isAdmin || isFounder || isTeacher;
   const teacherClass = (isTeacher && currentUser?.classAssigned) ? (currentUser.classAssigned as ProgramType) : undefined;
 
-  const loadData = useCallback(async (selectedDate: string) => {
-    setLoading(true);
+  const loadData = useCallback(async (selectedDate: string, silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [allStudents, allLogsData, allLeaves] = await Promise.all([
         db.getAll('students'),
@@ -150,11 +150,21 @@ export const Attendance: React.FC<AttendanceProps> = ({ role, currentUser, showT
 
       setAttendanceState(initial);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [isTeacher, currentUser?.classAssigned]);
 
-  useEffect(() => { loadData(date); }, [date, loadData]);
+  useEffect(() => {
+    loadData(date);
+    const handleRealtime = (e: Event) => {
+      const col = (e as CustomEvent)?.detail?.payload?.collection;
+      if (col === 'attendanceLogs' || col === 'attendanceRecords' || col === 'leaveRequests' || col === 'students') {
+        loadData(date, true);
+      }
+    };
+    window.addEventListener('jois:realtime', handleRealtime);
+    return () => window.removeEventListener('jois:realtime', handleRealtime);
+  }, [date, loadData]);
 
   const handleSaveRegister = async () => {
     setSaving(true);

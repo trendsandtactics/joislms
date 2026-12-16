@@ -25,8 +25,8 @@ export const Documents: React.FC<DocumentsProps> = ({ role, currentUser, showToa
   const isTeacher = role === UserRole.TEACHER;
   const isAdmin = role === UserRole.ADMIN || role === UserRole.FOUNDER;
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  const loadData = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [data, studentsData] = await Promise.all([
         db.getAll('certificates'),
@@ -41,11 +41,21 @@ export const Documents: React.FC<DocumentsProps> = ({ role, currentUser, showToa
         setCertificates(data || []);
       }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [isParent, currentUser]);
 
-  useEffect(() => { loadData(); }, [loadData]);
+  useEffect(() => {
+    loadData();
+    const handleRealtime = (e: Event) => {
+      const col = (e as CustomEvent)?.detail?.payload?.collection;
+      if (col === 'certificates') {
+        loadData(true);
+      }
+    };
+    window.addEventListener('jois:realtime', handleRealtime);
+    return () => window.removeEventListener('jois:realtime', handleRealtime);
+  }, [loadData]);
 
   const handleRequest = async (e: React.FormEvent) => {
     e.preventDefault();
