@@ -195,6 +195,9 @@ export const Settings: React.FC<SettingsProps> = ({
                     <><AlertCircle className="w-3.5 h-3.5 text-amber-500" /> Local Offline Cache Active</>
                   )}
                 </p>
+                {!health.mysqlConnected && health.error && (
+                  <p className="text-[11px] text-amber-700 mt-1">{health.error}</p>
+                )}
               </div>
             </div>
             <button onClick={checkDbHealth} disabled={health.checking} className="px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-700 hover:bg-slate-100 flex items-center gap-1.5">

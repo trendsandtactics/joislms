@@ -3,23 +3,52 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
-const hasDbConfig = Boolean(process.env.DB_HOST && process.env.DB_USER && process.env.DB_NAME);
+function resolveDbCredentials() {
+  let host = (process.env.DB_HOST || '').trim();
+  let user = (process.env.DB_USER || '').trim();
+  let password = process.env.DB_PASSWORD ?? '';
+  let database = (process.env.DB_NAME || '').trim();
+  let port = parseInt((process.env.DB_PORT || '3306').trim(), 10) || 3306;
+  const sslRaw = (process.env.DB_SSL || '').trim().toLowerCase();
+
+  // Optional fallback: parse mysql:// URL if individual DB_* vars are not set
+  const rawUrl = (process.env.MYSQL_URL || process.env.DATABASE_URL || '').trim();
+  if ((!host || !user || !database) && rawUrl.startsWith('mysql://')) {
+    try {
+      const parsed = new URL(rawUrl);
+      host = host || parsed.hostname;
+      user = user || decodeURIComponent(parsed.username);
+      password = password || decodeURIComponent(parsed.password);
+      database = database || parsed.pathname.replace(/^\//, '');
+      if (parsed.port) port = parseInt(parsed.port, 10) || port;
+    } catch {
+      // Ignore malformed URL; fall back to missing-config state
+    }
+  }
+
+  return { host, user, password, database, port, sslEnabled: sslRaw === 'true' };
+}
+
+const creds = resolveDbCredentials();
+export const hasDbConfig = Boolean(creds.host && creds.user && creds.database);
 
 const dbConfig = hasDbConfig
   ? {
-      host: process.env.DB_HOST,
-      user: process.env.DB_USER,
-      password: process.env.DB_PASSWORD || '',
-      database: process.env.DB_NAME,
-      port: parseInt(process.env.DB_PORT || '3306', 10),
+      host: creds.host,
+      user: creds.user,
+      password: creds.password,
+      database: creds.database,
+      port: creds.port,
       waitForConnections: true,
-      connectionLimit: 5,
+      connectionLimit: process.env.VERCEL ? 3 : 5,
       queueLimit: 0,
-      connectTimeout: 5000,
-      ...(process.env.DB_SSL === 'true'
+      connectTimeout: 7500,
+      enableKeepAlive: true,
+      keepAliveInitialDelay: 10000,
+      ...(creds.sslEnabled
         ? {
             ssl: {
-              rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED !== 'false'
+              rejectUnauthorized: (process.env.DB_SSL_REJECT_UNAUTHORIZED || '').trim() !== 'false'
             }
           }
         : {})
@@ -33,7 +62,40 @@ if (dbConfig) {
 }
 
 export let isDbConnected = false;
-export let connectionError = hasDbConfig ? null : 'Database environment variables not configured';
+export let connectionError = hasDbConfig ? null : 'MISSING_DB_ENV';
+
+export function markDbConnected() {
+  isDbConnected = true;
+  connectionError = null;
+}
+
+export function markDbDisconnected(error) {
+  isDbConnected = false;
+  connectionError = error?.code || error?.message || 'DB_CONNECTION_ERROR';
+}
+
+export function getDbDiagnosticHint() {
+  if (!hasDbConfig) {
+    return 'Missing DB_HOST, DB_USER, or DB_NAME in Vercel Environment Variables. Add them and redeploy.';
+  }
+  switch (connectionError) {
+    case 'ETIMEDOUT':
+    case 'ECONNREFUSED':
+    case 'EHOSTUNREACH':
+    case 'ENOTFOUND':
+      return `Cannot reach MySQL server (${connectionError}). Verify DB_HOST/DB_PORT and allow remote connections (%) in your MySQL host.`;
+    case 'ER_ACCESS_DENIED_ERROR':
+      return 'MySQL login rejected (ER_ACCESS_DENIED_ERROR). Check DB_USER, DB_PASSWORD, and remote user host privileges.';
+    case 'ER_BAD_DB_ERROR':
+      return 'MySQL database does not exist (ER_BAD_DB_ERROR). Verify DB_NAME in environment variables.';
+    case 'HANDSHAKE_SSL_ERROR':
+      return 'MySQL SSL handshake failed. Check DB_SSL and DB_SSL_REJECT_UNAUTHORIZED settings.';
+    default:
+      return connectionError
+        ? `MySQL connection error (${connectionError}). Check database credentials and remote access.`
+        : 'MySQL connection not established.';
+  }
+}
 
 const pool = dbConfig ? mysql.createPool(dbConfig) : null;
 
@@ -41,27 +103,33 @@ const pool = dbConfig ? mysql.createPool(dbConfig) : null;
 const memoryStore = new Map();
 
 let dbInitPromise = null;
+let lastAttemptAt = 0;
+const RETRY_COOLDOWN_MS = 3000;
+
 export function ensureDb() {
-  if (!dbInitPromise) {
-    dbInitPromise = initDb();
+  if (!pool) {
+    isDbConnected = false;
+    connectionError = 'MISSING_DB_ENV';
+    return Promise.resolve();
   }
+  if (isDbConnected) {
+    return Promise.resolve();
+  }
+  if (dbInitPromise) {
+    return dbInitPromise;
+  }
+  if (Date.now() - lastAttemptAt < RETRY_COOLDOWN_MS) {
+    return Promise.resolve();
+  }
+  lastAttemptAt = Date.now();
+  dbInitPromise = initDb().finally(() => {
+    dbInitPromise = null;
+  });
   return dbInitPromise;
 }
 
-export async function initDb() {
-  if (!pool) {
-    isDbConnected = false;
-    return;
-  }
-
-  try {
-    const connection = await pool.getConnection();
-    console.log('✅ [MySQL] Connection established successfully.');
-    isDbConnected = true;
-    connectionError = null;
-
-    const tables = [
-      `CREATE TABLE IF NOT EXISTS students (
+const TABLE_DEFINITIONS = [
+  ['students', `CREATE TABLE IF NOT EXISTS students (
         id VARCHAR(255) PRIMARY KEY,
         first_name VARCHAR(255) NOT NULL,
         middle_name VARCHAR(255),
@@ -88,9 +156,8 @@ export async function initDb() {
         gender VARCHAR(50),
         password VARCHAR(255),
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`,
-
-      `CREATE TABLE IF NOT EXISTS staff (
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`],
+  ['staff', `CREATE TABLE IF NOT EXISTS staff (
         id VARCHAR(255) PRIMARY KEY,
         first_name VARCHAR(255) NOT NULL,
         middle_name VARCHAR(255),
@@ -111,9 +178,8 @@ export async function initDb() {
         salary_details JSON,
         password VARCHAR(255),
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`,
-
-      `CREATE TABLE IF NOT EXISTS invoices (
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`],
+  ['invoices', `CREATE TABLE IF NOT EXISTS invoices (
         id VARCHAR(255) PRIMARY KEY,
         student_id VARCHAR(255),
         student_name VARCHAR(255) NOT NULL,
@@ -125,9 +191,8 @@ export async function initDb() {
         payment_method VARCHAR(100),
         paid_at TIMESTAMP NULL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`,
-
-      `CREATE TABLE IF NOT EXISTS leave_requests (
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`],
+  ['leave_requests', `CREATE TABLE IF NOT EXISTS leave_requests (
         id VARCHAR(255) PRIMARY KEY,
         student_id VARCHAR(255),
         student_name VARCHAR(255),
@@ -141,9 +206,8 @@ export async function initDb() {
         request_date DATE,
         type VARCHAR(50),
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`,
-
-      `CREATE TABLE IF NOT EXISTS notices (
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`],
+  ['notices', `CREATE TABLE IF NOT EXISTS notices (
         id VARCHAR(255) PRIMARY KEY,
         title VARCHAR(255) NOT NULL,
         content TEXT,
@@ -153,9 +217,8 @@ export async function initDb() {
         date DATE,
         attachments JSON,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`,
-
-      `CREATE TABLE IF NOT EXISTS chats (
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`],
+  ['chats', `CREATE TABLE IF NOT EXISTS chats (
         id VARCHAR(255) PRIMARY KEY,
         sender_id VARCHAR(255),
         receiver_id VARCHAR(255),
@@ -168,9 +231,8 @@ export async function initDb() {
         role VARCHAR(50),
         attachments JSON,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`,
-
-      `CREATE TABLE IF NOT EXISTS certificates (
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`],
+  ['certificates', `CREATE TABLE IF NOT EXISTS certificates (
         id VARCHAR(255) PRIMARY KEY,
         type VARCHAR(100) NOT NULL,
         student_name VARCHAR(255) NOT NULL,
@@ -180,9 +242,8 @@ export async function initDb() {
         reason TEXT,
         issue_date DATE,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`,
-
-      `CREATE TABLE IF NOT EXISTS attendance_records (
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`],
+  ['attendance_records', `CREATE TABLE IF NOT EXISTS attendance_records (
         id VARCHAR(255) PRIMARY KEY,
         date DATE NOT NULL,
         present INT DEFAULT 0,
@@ -190,17 +251,15 @@ export async function initDb() {
         late INT DEFAULT 0,
         status VARCHAR(50) DEFAULT 'Pending',
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`,
-
-      `CREATE TABLE IF NOT EXISTS attendance_logs (
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`],
+  ['attendance_logs', `CREATE TABLE IF NOT EXISTS attendance_logs (
         id VARCHAR(255) PRIMARY KEY,
         date DATE NOT NULL,
         student_id VARCHAR(255) NOT NULL,
         status VARCHAR(50) NOT NULL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`,
-
-      `CREATE TABLE IF NOT EXISTS announcements (
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`],
+  ['announcements', `CREATE TABLE IF NOT EXISTS announcements (
         id VARCHAR(255) PRIMARY KEY,
         title VARCHAR(255) NOT NULL,
         message TEXT,
@@ -213,9 +272,8 @@ export async function initDb() {
         is_pinned TINYINT(1) DEFAULT 0,
         read_by JSON,
         likes JSON
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`,
-
-      `CREATE TABLE IF NOT EXISTS homework (
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`],
+  ['homework', `CREATE TABLE IF NOT EXISTS homework (
         id VARCHAR(255) PRIMARY KEY,
         subject VARCHAR(255) NOT NULL,
         title VARCHAR(255) NOT NULL,
@@ -227,9 +285,8 @@ export async function initDb() {
         status VARCHAR(50) DEFAULT 'Ongoing',
         attachments JSON,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`,
-
-      `CREATE TABLE IF NOT EXISTS timetable (
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`],
+  ['timetable', `CREATE TABLE IF NOT EXISTS timetable (
         id VARCHAR(255) PRIMARY KEY,
         day_of_week VARCHAR(30) DEFAULT 'Monday',
         time VARCHAR(100) NOT NULL,
@@ -240,9 +297,8 @@ export async function initDb() {
         room VARCHAR(100),
         teacher_name VARCHAR(255),
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`,
-
-      `CREATE TABLE IF NOT EXISTS results (
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`],
+  ['results', `CREATE TABLE IF NOT EXISTS results (
         id VARCHAR(255) PRIMARY KEY,
         student_id VARCHAR(255) NOT NULL,
         student_name VARCHAR(255) NOT NULL,
@@ -255,9 +311,8 @@ export async function initDb() {
         remarks TEXT,
         recorded_at VARCHAR(100),
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`,
-
-      `CREATE TABLE IF NOT EXISTS buses (
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`],
+  ['buses', `CREATE TABLE IF NOT EXISTS buses (
         id VARCHAR(255) PRIMARY KEY,
         route VARCHAR(255) NOT NULL,
         driver VARCHAR(255) NOT NULL,
@@ -268,9 +323,8 @@ export async function initDb() {
         progress INT DEFAULT 0,
         stops JSON,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`,
-
-      `CREATE TABLE IF NOT EXISTS cameras (
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`],
+  ['cameras', `CREATE TABLE IF NOT EXISTS cameras (
         id VARCHAR(255) PRIMARY KEY,
         name VARCHAR(255) NOT NULL,
         location VARCHAR(255),
@@ -278,45 +332,90 @@ export async function initDb() {
         status VARCHAR(50) DEFAULT 'Online',
         type VARCHAR(50) DEFAULT 'Indoor',
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`,
-
-      `CREATE TABLE IF NOT EXISTS role_permissions (
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`],
+  ['role_permissions', `CREATE TABLE IF NOT EXISTS role_permissions (
         role VARCHAR(100) PRIMARY KEY,
         views JSON NOT NULL,
         updated_by VARCHAR(255),
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`
-    ];
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`]
+];
 
-    for (const sql of tables) {
-      await connection.query(sql);
+const COLUMN_MIGRATIONS = [
+  { table: 'timetable', column: 'day_of_week', sql: "ALTER TABLE timetable ADD COLUMN day_of_week VARCHAR(30) DEFAULT 'Monday'" },
+  { table: 'timetable', column: 'room', sql: 'ALTER TABLE timetable ADD COLUMN room VARCHAR(100) DEFAULT NULL' },
+  { table: 'timetable', column: 'teacher_name', sql: 'ALTER TABLE timetable ADD COLUMN teacher_name VARCHAR(255) DEFAULT NULL' },
+  { table: 'homework', column: 'student_id', sql: 'ALTER TABLE homework ADD COLUMN student_id VARCHAR(255) DEFAULT NULL' },
+  { table: 'homework', column: 'attachments', sql: 'ALTER TABLE homework ADD COLUMN attachments JSON DEFAULT NULL' }
+];
+
+export async function initDb() {
+  if (!pool) {
+    isDbConnected = false;
+    connectionError = 'MISSING_DB_ENV';
+    return;
+  }
+
+  let connection = null;
+  try {
+    connection = await pool.getConnection();
+    console.log('✅ [MySQL] Connection established successfully.');
+    markDbConnected();
+
+    // Inspect existing schema in one round-trip to avoid 21 DDL queries on every serverless cold start
+    const existingColsByTable = new Map();
+    let schemaInspected = false;
+    try {
+      const [cols] = await connection.query(
+        'SELECT TABLE_NAME, COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE()'
+      );
+      for (const row of cols) {
+        const tableName = String(row.TABLE_NAME || '').toLowerCase();
+        const colName = String(row.COLUMN_NAME || '').toLowerCase();
+        if (!existingColsByTable.has(tableName)) {
+          existingColsByTable.set(tableName, new Set());
+        }
+        existingColsByTable.get(tableName).add(colName);
+      }
+      schemaInspected = true;
+    } catch {
+      schemaInspected = false;
     }
 
-    const migrations = [
-      "ALTER TABLE timetable ADD COLUMN day_of_week VARCHAR(30) DEFAULT 'Monday'",
-      "ALTER TABLE timetable ADD COLUMN room VARCHAR(100) DEFAULT NULL",
-      "ALTER TABLE timetable ADD COLUMN teacher_name VARCHAR(255) DEFAULT NULL",
-      "ALTER TABLE homework ADD COLUMN student_id VARCHAR(255) DEFAULT NULL",
-      "ALTER TABLE homework ADD COLUMN attachments JSON DEFAULT NULL"
-    ];
-    for (const alterSql of migrations) {
+    for (const [tableName, sql] of TABLE_DEFINITIONS) {
+      if (!schemaInspected || !existingColsByTable.has(tableName)) {
+        await connection.query(sql);
+      }
+    }
+
+    for (const mig of COLUMN_MIGRATIONS) {
+      const existingCols = existingColsByTable.get(mig.table);
+      if (schemaInspected && existingCols && existingCols.has(mig.column)) {
+        continue;
+      }
+      if (schemaInspected && !existingCols) {
+        // Table was just created above with all columns already included
+        continue;
+      }
       try {
-        await connection.query(alterSql);
+        await connection.query(mig.sql);
       } catch (migErr) {
         // Ignore ER_DUP_FIELDNAME (1060) when column already exists
         if (migErr?.errno !== 1060 && migErr?.code !== 'ER_DUP_FIELDNAME') {
-          console.warn(`⚠️ [MySQL] Migration warning (${alterSql}):`, migErr.message);
+          console.warn(`⚠️ [MySQL] Migration warning (${mig.sql}):`, migErr.message);
         }
       }
     }
 
     console.log('✅ [MySQL] All tables initialized / verified successfully.');
-    connection.release();
   } catch (error) {
-    isDbConnected = false;
-    connectionError = error.code || 'DB_CONNECTION_ERROR';
+    markDbDisconnected(error);
     console.warn(`⚠️ [MySQL] Could not connect to configured host (${connectionError}).`);
     console.warn('⚠️ [MySQL] Backend will serve requests using local in-memory fallback mode until MySQL connection is established.');
+  } finally {
+    if (connection) {
+      connection.release();
+    }
   }
 }
 

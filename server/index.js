@@ -5,7 +5,16 @@ import net from 'net';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import pool, { initDb, ensureDb, isDbConnected, getMemoryStore } from './db.js';
+import pool, {
+  initDb,
+  ensureDb,
+  isDbConnected,
+  connectionError,
+  markDbConnected,
+  markDbDisconnected,
+  getDbDiagnosticHint,
+  getMemoryStore
+} from './db.js';
 import {
   hashPassword,
   verifyPassword,
@@ -580,6 +589,7 @@ function buildThreadSummaries(rows, userId, isSnakeCase) {
 // Public Health Endpoint (Sanitized - no DB IP/User/Error leaks)
 // ---------------------------------------------------------------------------
 app.get('/api/health', async (req, res) => {
+  await ensureDb();
   const token = extractTokenFromRequest(req);
   const caller = verifySessionToken(token);
   const isAdmin = caller && ADMIN_ROLES.has(caller.role);
@@ -588,20 +598,40 @@ app.get('/api/health', async (req, res) => {
     return res.json({
       status: 'fallback',
       dbConnected: false,
-      ...(isAdmin ? { database: 'Local Cache Mode' } : {})
+      ...(isAdmin
+        ? {
+            database: 'Local Cache Mode',
+            errorCode: connectionError,
+            error: getDbDiagnosticHint()
+          }
+        : {})
     });
   }
+  let connection = null;
   try {
-    const connection = await pool.getConnection();
+    connection = await pool.getConnection();
     await connection.query('SELECT 1');
-    connection.release();
+    markDbConnected();
     return res.json({
       status: 'ok',
       dbConnected: true,
-      ...(isAdmin ? { database: process.env.DB_NAME } : {})
+      ...(isAdmin ? { database: (process.env.DB_NAME || '').trim() || 'MySQL' } : {})
     });
-  } catch {
-    return res.json({ status: 'fallback', dbConnected: false });
+  } catch (err) {
+    markDbDisconnected(err);
+    return res.json({
+      status: 'fallback',
+      dbConnected: false,
+      ...(isAdmin
+        ? {
+            database: 'Local Cache Mode',
+            errorCode: connectionError,
+            error: getDbDiagnosticHint()
+          }
+        : {})
+    });
+  } finally {
+    if (connection) connection.release();
   }
 });
 
@@ -1545,11 +1575,11 @@ if (!process.env.VERCEL && fs.existsSync(distDir)) {
   });
 }
 
-initDb().catch(err => {
-  console.error('Failed to initialize MySQL DB:', err.message);
-});
+if (!process.env.VERCEL) {
+  ensureDb().catch(err => {
+    console.error('Failed to initialize MySQL DB:', err.message);
+  });
 
-if (process.env.NODE_ENV !== 'production' || !process.env.VERCEL) {
   if (!process.env.NO_LISTEN) {
     app.listen(PORT, () => {
       console.log(`🚀 [Server] JOIS LMS backend API listening on port ${PORT}`);

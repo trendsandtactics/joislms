@@ -526,7 +526,11 @@ class PersistenceService {
       const res = await authFetch('/api/health');
       if (res.ok) {
         const data = await res.json();
-        return { mysqlConnected: Boolean(data.dbConnected), database: data.database };
+        return {
+          mysqlConnected: Boolean(data.dbConnected),
+          database: data.database,
+          error: !data.dbConnected ? (data.error || data.errorCode) : undefined
+        };
       }
       return { mysqlConnected: false, error: `HTTP ${res.status}` };
     } catch (err: any) {

@@ -286,19 +286,19 @@ export const Communication: React.FC<CommunicationProps> = ({ role, currentUser,
 
   return (
     <div className="h-full flex flex-col bg-slate-50">
-      <div className={`bg-white border-b border-gray-200 px-4 py-3 md:px-6 md:py-4 flex-col md:flex-row justify-between items-center gap-3 md:gap-0 sticky top-0 z-10 shadow-sm md:shadow-none ${activeTab === 'chats' && activeRecipient ? 'hidden md:flex' : 'flex'}`}>
+      <div className={`bg-white border-b border-gray-200 px-3 py-2.5 sm:px-6 sm:py-3.5 flex-col md:flex-row justify-between items-center gap-2.5 md:gap-0 sticky top-0 z-10 shadow-sm md:shadow-none ${activeTab === 'chats' && activeRecipient ? 'hidden md:flex' : 'flex'}`}>
         <div className="flex space-x-1 bg-slate-100 p-1 rounded-xl w-full md:w-auto">
           <button
             onClick={() => setActiveTab('announcements')}
-            className={`flex-1 md:flex-none justify-center flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all ${activeTab === 'announcements' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
+            className={`flex-1 md:flex-none justify-center flex items-center gap-2 px-3.5 py-2.5 rounded-lg text-xs sm:text-sm font-bold transition-all ${activeTab === 'announcements' ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
           >
-            <Megaphone className="w-4 h-4" /> Announcements
+            <Megaphone className="w-4 h-4 shrink-0" /> Announcements
           </button>
           <button
             onClick={() => setActiveTab('chats')}
-            className={`flex-1 md:flex-none justify-center flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all ${activeTab === 'chats' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
+            className={`flex-1 md:flex-none justify-center flex items-center gap-2 px-3.5 py-2.5 rounded-lg text-xs sm:text-sm font-bold transition-all ${activeTab === 'chats' ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
           >
-            <MessageSquare className="w-4 h-4" /> Messages
+            <MessageSquare className="w-4 h-4 shrink-0" /> Messages
             {unreadCount > 0 && (
               <span className="bg-red-500 text-white text-xs font-bold px-2 py-0.5 rounded-full">{unreadCount}</span>
             )}
@@ -308,7 +308,7 @@ export const Communication: React.FC<CommunicationProps> = ({ role, currentUser,
         {activeTab === 'announcements' && (role === UserRole.ADMIN || role === UserRole.FOUNDER || role === UserRole.TEACHER) && (
           <button
             onClick={() => { setEditingAnnouncement(null); setOpen(true); }}
-            className="w-full md:w-auto flex items-center justify-center gap-2 bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-blue-700 transition-colors shadow-sm"
+            className="w-full md:w-auto flex items-center justify-center gap-2 bg-blue-600 text-white px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold hover:bg-blue-700 transition-colors shadow-sm"
           >
             <Plus className="w-4 h-4" /> New Announcement
           </button>
@@ -318,11 +318,11 @@ export const Communication: React.FC<CommunicationProps> = ({ role, currentUser,
       <div className="flex-1 overflow-hidden">
         {activeTab === 'announcements' ? (
           <div className="h-full overflow-y-auto p-4 md:p-6 bg-slate-50/50">
-            <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 md:gap-6 pb-20 md:pb-6">
+            <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 md:gap-6 pb-24 md:pb-6">
               {announcements.length === 0 ? (
-                <div className="col-span-full text-center py-12 text-gray-400">
+                <div className="col-span-full text-center py-12 text-slate-400">
                   <Megaphone className="w-12 h-12 mx-auto mb-3 opacity-20" />
-                  <p>No announcements yet</p>
+                  <p className="text-sm font-medium">No announcements yet</p>
                 </div>
               ) : (
                 announcements.map((item) => {
@@ -331,14 +331,14 @@ export const Communication: React.FC<CommunicationProps> = ({ role, currentUser,
                     <div
                       key={item.id}
                       onClick={() => handleMarkAsRead(item)}
-                      className="pro-card p-6 flex flex-col group cursor-pointer bg-white rounded-2xl border border-slate-100 shadow-sm hover:shadow-lg transition-all"
+                      className="pro-card p-5 sm:p-6 flex flex-col group cursor-pointer bg-white rounded-2xl border border-slate-100 shadow-sm hover:shadow-lg transition-all"
                     >
-                      <div className="flex justify-between items-start mb-4">
-                        <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-600 text-[10px] font-black uppercase tracking-widest">{item.classId || 'All Classes'}</span>
-                        <span className="text-[10px] text-slate-400 font-bold uppercase">{new Date(item.createdAt).toLocaleDateString()}</span>
+                      <div className="flex justify-between items-start mb-3">
+                        <span className="px-2.5 py-1 rounded bg-blue-50 text-blue-600 text-xs font-bold uppercase tracking-wider">{item.classId || 'All Classes'}</span>
+                        <span className="text-xs text-slate-400 font-bold uppercase">{new Date(item.createdAt).toLocaleDateString()}</span>
                       </div>
-                      <h4 className="text-lg font-black text-slate-900 mb-2 group-hover:text-blue-600 transition-colors">{item.title}</h4>
-                      <p className="text-slate-500 text-sm mb-6 flex-1 whitespace-pre-wrap">{item.message}</p>
+                      <h4 className="text-base sm:text-lg font-bold text-slate-900 mb-2 group-hover:text-blue-600 transition-colors leading-snug">{item.title}</h4>
+                      <p className="text-slate-600 text-xs sm:text-sm mb-6 flex-1 whitespace-pre-wrap leading-relaxed">{item.message}</p>
 
                       {item.attachments && item.attachments.length > 0 && (
                         <div className="mb-4 flex gap-2 overflow-x-auto">
@@ -350,7 +350,7 @@ export const Communication: React.FC<CommunicationProps> = ({ role, currentUser,
                               target="_blank"
                               rel="noreferrer"
                               onClick={(e) => e.stopPropagation()}
-                              className="flex items-center gap-2 bg-gray-50 px-3 py-2 rounded-lg border border-gray-200 text-xs font-medium text-gray-700 hover:bg-gray-100"
+                              className="flex items-center gap-2 bg-slate-50 px-3 py-2 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-100"
                             >
                               📎 {att.name}
                             </a>
@@ -358,27 +358,27 @@ export const Communication: React.FC<CommunicationProps> = ({ role, currentUser,
                         </div>
                       )}
 
-                      <div className="pt-4 border-t border-slate-50 flex justify-between items-center mt-auto">
-                        <span className="text-[10px] font-bold text-slate-400 uppercase">By: {item.role}</span>
+                      <div className="pt-3.5 border-t border-slate-100 flex justify-between items-center mt-auto">
+                        <span className="text-xs font-bold text-slate-500 uppercase">By: {item.role}</span>
                         <div className="flex items-center gap-2">
                           {role !== UserRole.PARENT && (
                             <div className="flex items-center gap-1">
                               {item.createdBy === currentUserId && (
-                                <button onClick={(e) => { e.stopPropagation(); setEditingAnnouncement(item); setOpen(true); }} className="text-gray-400 hover:text-blue-500 p-1.5 rounded-full hover:bg-blue-50" title="Edit"><Edit className="w-3.5 h-3.5" /></button>
+                                <button onClick={(e) => { e.stopPropagation(); setEditingAnnouncement(item); setOpen(true); }} className="text-slate-400 hover:text-blue-500 p-1.5 rounded-full hover:bg-blue-50" title="Edit"><Edit className="w-4 h-4" /></button>
                               )}
                               {((role === UserRole.ADMIN || role === UserRole.FOUNDER) || (item.createdBy === currentUserId)) && (
-                                <button onClick={(e) => { e.stopPropagation(); handleDeleteAnnouncement(item.id); }} className="text-gray-400 hover:text-red-500 p-1.5 rounded-full hover:bg-red-50" title="Delete"><Trash2 className="w-3.5 h-3.5" /></button>
+                                <button onClick={(e) => { e.stopPropagation(); handleDeleteAnnouncement(item.id); }} className="text-slate-400 hover:text-red-500 p-1.5 rounded-full hover:bg-red-50" title="Delete"><Trash2 className="w-4 h-4" /></button>
                               )}
                             </div>
                           )}
                           <button
                             onClick={(e) => { e.stopPropagation(); handleLikeAnnouncement(item.id); }}
-                            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[9px] font-bold transition-all active:scale-95 ${item.likes?.includes(currentUserId) ? 'bg-rose-50 text-rose-500 border border-rose-100' : 'bg-slate-50 text-slate-500 border border-slate-100'}`}
+                            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition-all active:scale-95 ${item.likes?.includes(currentUserId) ? 'bg-rose-50 text-rose-500 border border-rose-100' : 'bg-slate-50 text-slate-600 border border-slate-100'}`}
                           >
-                            <Heart className={`w-3 h-3 ${item.likes?.includes(currentUserId) ? 'fill-current' : ''}`} />
+                            <Heart className={`w-3.5 h-3.5 ${item.likes?.includes(currentUserId) ? 'fill-current' : ''}`} />
                             <span>{item.likes?.length ?? 0}</span>
                           </button>
-                          <span className={`text-[9px] font-black uppercase tracking-widest px-2 py-1 rounded ${item.isPinned ? 'bg-blue-500 text-white' : isUnread ? 'bg-amber-500 text-white' : 'bg-slate-100 text-slate-400'}`}>
+                          <span className={`text-xs font-bold uppercase tracking-wider px-2.5 py-1 rounded ${item.isPinned ? 'bg-blue-500 text-white' : isUnread ? 'bg-amber-500 text-white' : 'bg-slate-100 text-slate-500'}`}>
                             {item.isPinned ? 'Pinned' : isUnread ? 'New' : 'Read'}
                           </span>
                         </div>
@@ -391,7 +391,7 @@ export const Communication: React.FC<CommunicationProps> = ({ role, currentUser,
           </div>
         ) : (
           <div className="h-full flex">
-            <div className={`h-full bg-white border-r border-gray-200 md:w-80 lg:w-96 flex-shrink-0 ${activeRecipient ? 'hidden md:block' : 'w-full'}`}>
+            <div className={`h-full bg-white border-r border-slate-200 md:w-80 lg:w-96 shrink-0 ${activeRecipient ? 'hidden md:block' : 'w-full'}`}>
               <ChatSidebar
                 currentUser={{ id: currentUserId, name: currentUserName, role }}
                 threads={threads}
@@ -401,7 +401,7 @@ export const Communication: React.FC<CommunicationProps> = ({ role, currentUser,
                 onNewChat={() => setIsNewChatOpen(true)}
               />
             </div>
-            <div className={`flex-1 bg-gray-50/50 h-full ${activeRecipient ? 'block' : 'hidden md:block'}`}>
+            <div className={`flex-1 bg-slate-50/50 h-full ${activeRecipient ? 'block' : 'hidden md:block'}`}>
               {activeRecipient ? (
                 <ChatWindow
                   currentUser={{ id: currentUserId, name: currentUserName, role }}
@@ -411,9 +411,9 @@ export const Communication: React.FC<CommunicationProps> = ({ role, currentUser,
                   showToast={showToast}
                 />
               ) : (
-                <div className="h-full flex flex-col items-center justify-center text-gray-400">
-                  <MessageSquare className="w-16 h-16 mb-4 opacity-10" />
-                  <p>Select a conversation or start a New Chat</p>
+                <div className="h-full flex flex-col items-center justify-center text-slate-400 p-6">
+                  <MessageSquare className="w-16 h-16 mb-4 opacity-20 text-slate-400" />
+                  <p className="text-sm font-semibold text-slate-500">Select a conversation or start a New Chat</p>
                 </div>
               )}
             </div>

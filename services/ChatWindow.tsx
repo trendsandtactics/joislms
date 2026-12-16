@@ -307,22 +307,22 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
   return (
     <div className="flex flex-col h-full bg-[#EFEAE2] overflow-hidden relative">
       {/* WhatsApp-style Header */}
-      <div className="px-3.5 py-2.5 md:px-4 md:py-3 bg-[#075E54] text-white flex justify-between items-center shadow-sm shrink-0">
+      <div className="px-3.5 py-3 sm:px-4 sm:py-3.5 bg-[#075E54] text-white flex justify-between items-center shadow-sm shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           {onClose && (
-            <button onClick={onClose} aria-label="Back to conversations" className="md:hidden p-1.5 -ml-1 hover:bg-white/15 rounded-full text-white">
+            <button onClick={onClose} aria-label="Back to conversations" className="md:hidden p-2 -ml-1 hover:bg-white/15 rounded-full text-white active:scale-95 transition-transform">
               <ArrowLeft className="w-5 h-5" />
             </button>
           )}
           <div className="relative shrink-0">
-            <div className="w-10 h-10 rounded-full bg-white/20 flex items-center justify-center text-white font-black overflow-hidden">
+            <div className="w-10 h-10 rounded-full bg-white/20 flex items-center justify-center text-white font-bold text-base overflow-hidden">
               {recipient.image ? <img src={recipient.image} alt={recipient.name} className="w-full h-full object-cover" /> : recipient.name[0]}
             </div>
             <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-[#25D366] border-2 border-[#075E54]" />
           </div>
           <div className="min-w-0">
-            <h3 className="font-bold text-sm md:text-base leading-tight truncate">{recipient.name}</h3>
-            <p className="text-[11px] text-emerald-100 flex items-center gap-1 mt-0.5 truncate">
+            <h3 className="font-bold text-base sm:text-lg leading-tight truncate">{recipient.name}</h3>
+            <p className="text-xs text-emerald-100 flex items-center gap-1 mt-0.5 truncate">
               <Lock className="w-3 h-3 shrink-0" /> {recipient.role} • End-to-End Encrypted
             </p>
           </div>
@@ -334,18 +334,18 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
             aria-label="Search in conversation"
             className="p-2 hover:bg-white/15 rounded-full text-white transition-colors"
           >
-            <Search className="w-4 h-4" />
+            <Search className="w-4.5 h-4.5" />
           </button>
           {onClose && (
             <button onClick={onClose} aria-label="Close chat" className="hidden md:flex p-2 hover:bg-white/15 rounded-full text-white">
-              <X className="w-4 h-4" />
+              <X className="w-4.5 h-4.5" />
             </button>
           )}
         </div>
       </div>
 
       {showSearchBar && (
-        <div className="px-4 py-2 bg-white border-b border-slate-200 flex items-center gap-2 shrink-0">
+        <div className="px-4 py-2.5 bg-white border-b border-slate-200 flex items-center gap-2 shrink-0">
           <Search className="w-4 h-4 text-slate-400" />
           <input
             type="search"
@@ -353,7 +353,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
             value={inChatSearch}
             onChange={(e) => setInChatSearch(e.target.value)}
             placeholder="Search messages or PDF filenames..."
-            className="flex-1 text-xs font-medium text-slate-800 outline-none bg-transparent"
+            className="flex-1 text-xs sm:text-sm font-medium text-slate-800 outline-none bg-transparent"
           />
           {inChatSearch && (
             <button type="button" onClick={() => setInChatSearch('')} className="text-slate-400 hover:text-slate-700">
@@ -364,12 +364,12 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
       )}
 
       {/* Chat Messages Canvas */}
-      <div className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 space-y-2.5">
+      <div className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 space-y-3">
         {visibleMessages.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center px-4">
-            <div className="bg-[#FFF5C4] text-[#54656F] px-4 py-2.5 rounded-xl text-xs font-medium shadow-sm max-w-sm border border-amber-200/60">
+            <div className="bg-[#FFF5C4] text-[#54656F] px-4 py-3 rounded-xl text-xs sm:text-sm font-medium shadow-sm max-w-sm border border-amber-200/60">
               <div className="flex items-center justify-center gap-1.5 font-bold text-[#075E54] mb-1">
-                <Lock className="w-3.5 h-3.5" /> End-to-End Encrypted
+                <Lock className="w-4 h-4" /> End-to-End Encrypted
               </div>
               Messages and PDF documents with {recipient.name} are encrypted with AES-256-GCM inside the app.
             </div>
@@ -386,8 +386,8 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
             return (
               <React.Fragment key={msg.id}>
                 {showDateDivider && (
-                  <div className="flex justify-center my-2">
-                    <span className="px-3 py-1 rounded-lg bg-white/90 text-[#54656F] text-[10px] font-bold uppercase tracking-wider shadow-sm">
+                  <div className="flex justify-center my-2.5">
+                    <span className="px-3.5 py-1 rounded-lg bg-white/90 text-[#54656F] text-xs font-bold uppercase tracking-wider shadow-sm">
                       {curBadge}
                     </span>
                   </div>
@@ -395,7 +395,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
 
                 <div className={`flex group ${isMe ? 'justify-end' : 'justify-start'}`}>
                   <div
-                    className={`relative max-w-[84%] sm:max-w-[72%] rounded-2xl px-3.5 py-2 shadow-sm ${
+                    className={`relative max-w-[88%] sm:max-w-[75%] rounded-2xl px-4 py-2.5 shadow-sm ${
                       isMe ? 'bg-[#D9FDD3] text-slate-900 rounded-tr-sm' : 'bg-white text-slate-900 rounded-tl-sm'
                     }`}
                   >
@@ -410,49 +410,49 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
                         isMe ? '-left-8' : '-right-8'
                       } p-1.5 rounded-full bg-white/90 text-slate-500 hover:text-[#075E54] shadow-sm`}
                     >
-                      <CornerUpLeft className="w-3.5 h-3.5" />
+                      <CornerUpLeft className="w-4 h-4" />
                     </button>
 
                     {parsed.reply && (
-                      <div className="mb-1.5 px-2.5 py-1.5 rounded-lg bg-black/5 border-l-4 border-[#25D366] text-xs">
-                        <p className="font-bold text-[#075E54] text-[11px] truncate">{parsed.reply.name}</p>
-                        <p className="text-slate-600 text-[11px] truncate">{parsed.reply.text}</p>
+                      <div className="mb-2 px-3 py-1.5 rounded-lg bg-black/5 border-l-4 border-[#25D366] text-xs sm:text-sm">
+                        <p className="font-bold text-[#075E54] text-xs truncate">{parsed.reply.name}</p>
+                        <p className="text-slate-600 text-xs truncate">{parsed.reply.text}</p>
                       </div>
                     )}
 
                     {msg.attachments && msg.attachments.length > 0 && (
-                      <div className="space-y-2 mb-1.5">
+                      <div className="space-y-2 mb-2">
                         {msg.attachments.map((att, aIdx) => {
                           if (!isSafeAttachmentUrl(att.url)) return null;
                           if (att.type === 'image') {
-                            return <img key={aIdx} src={att.url} alt={att.name} className="max-h-52 rounded-xl object-cover" />;
+                            return <img key={aIdx} src={att.url} alt={att.name} className="max-h-56 rounded-xl object-cover" />;
                           }
                           const pdf = isPdfAttachment(att);
                           return (
                             <div
                               key={aIdx}
-                              className="rounded-xl p-2.5 border bg-white/80 border-slate-200/80 text-slate-800 flex items-center justify-between gap-2.5"
+                              className="rounded-xl p-3 border bg-white/90 border-slate-200 text-slate-800 flex items-center justify-between gap-3"
                             >
-                              <div className="flex items-center gap-2 min-w-0">
-                                <div className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 bg-rose-50 text-rose-600">
-                                  <FileText className="w-4 h-4" />
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <div className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0 bg-rose-50 text-rose-600">
+                                  <FileText className="w-5 h-5" />
                                 </div>
                                 <div className="min-w-0">
-                                  <p className="text-xs font-bold truncate">{att.name}</p>
-                                  <p className="text-[10px] text-slate-500 flex items-center gap-1">
-                                    <Lock className="w-2.5 h-2.5 text-emerald-600" /> {pdf ? 'Encrypted PDF' : 'Encrypted File'}{att.size ? ` • ${att.size}` : ''}
+                                  <p className="text-xs sm:text-sm font-bold truncate">{att.name}</p>
+                                  <p className="text-xs text-slate-500 flex items-center gap-1 mt-0.5">
+                                    <Lock className="w-3 h-3 text-emerald-600 shrink-0" /> {pdf ? 'Encrypted PDF' : 'Encrypted File'}{att.size ? ` • ${att.size}` : ''}
                                   </p>
                                 </div>
                               </div>
-                              <div className="flex items-center gap-1 shrink-0">
+                              <div className="flex items-center gap-1.5 shrink-0">
                                 {pdf && (
                                   <button
                                     type="button"
                                     onClick={() => handleOpenPdf(att)}
                                     aria-label={`View ${att.name}`}
-                                    className="px-2 py-1 rounded-lg text-[10px] font-black uppercase flex items-center gap-1 bg-[#075E54] text-white hover:bg-[#064e46]"
+                                    className="px-2.5 py-1.5 rounded-lg text-xs font-bold uppercase flex items-center gap-1 bg-[#075E54] text-white hover:bg-[#064e46]"
                                   >
-                                    <Eye className="w-3 h-3" /> View
+                                    <Eye className="w-3.5 h-3.5" /> View
                                   </button>
                                 )}
                                 <button
@@ -461,7 +461,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
                                   aria-label={`Download ${att.name}`}
                                   className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700"
                                 >
-                                  <Download className="w-3.5 h-3.5" />
+                                  <Download className="w-4 h-4" />
                                 </button>
                               </div>
                             </div>
@@ -470,16 +470,16 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
                       </div>
                     )}
 
-                    <p className="text-sm break-words whitespace-pre-wrap leading-relaxed">{parsed.body}</p>
-                    <div className="mt-1 flex items-center justify-end gap-1 text-[10px] text-slate-500">
+                    <p className="text-sm sm:text-base break-words whitespace-pre-wrap leading-relaxed">{parsed.body}</p>
+                    <div className="mt-1 flex items-center justify-end gap-1.5 text-xs text-slate-500">
                       <span>{new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
                       {isMe && (
                         isOptimistic ? (
-                          <Check className="w-3.5 h-3.5 text-slate-400" />
+                          <Check className="w-4 h-4 text-slate-400" />
                         ) : msg.isRead ? (
-                          <CheckCheck className="w-3.5 h-3.5 text-sky-500" />
+                          <CheckCheck className="w-4 h-4 text-sky-500" />
                         ) : (
-                          <CheckCheck className="w-3.5 h-3.5 text-slate-400" />
+                          <CheckCheck className="w-4 h-4 text-slate-400" />
                         )
                       )}
                     </div>
@@ -496,7 +496,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
       {replyingTo && (
         <div className="px-4 py-2 bg-[#F0F2F5] border-t border-slate-200 flex items-center justify-between gap-3 shrink-0">
           <div className="border-l-4 border-[#25D366] pl-2.5 min-w-0">
-            <p className="text-[11px] font-bold text-[#075E54] truncate">Replying to {replyingTo.name}</p>
+            <p className="text-xs font-bold text-[#075E54] truncate">Replying to {replyingTo.name}</p>
             <p className="text-xs text-slate-600 truncate">{replyingTo.text}</p>
           </div>
           <button type="button" onClick={() => setReplyingTo(null)} className="p-1 text-slate-400 hover:text-slate-700">
@@ -510,11 +510,11 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
         <div className="px-4 py-2 bg-[#F0F2F5] border-t border-slate-200 flex gap-2 overflow-x-auto shrink-0">
           {pendingAttachments.map((att, i) => (
             <div key={i} className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-200 shrink-0">
-              <FileText className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+              <FileText className="w-4 h-4 text-rose-500 shrink-0" />
               <span className="truncate max-w-[160px] text-slate-800">{att.name}</span>
-              {att.size && <span className="text-[10px] text-slate-400">{att.size}</span>}
+              {att.size && <span className="text-xs text-slate-400">{att.size}</span>}
               <button type="button" onClick={() => setPendingAttachments(prev => prev.filter((_, idx) => idx !== i))} className="text-rose-500 hover:text-rose-700">
-                <X className="w-3.5 h-3.5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
           ))}
@@ -523,13 +523,13 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
 
       {/* Quick Emoji Popover */}
       {showEmojiPicker && (
-        <div className="px-4 py-2 bg-white border-t border-slate-200 flex items-center gap-2 overflow-x-auto shrink-0">
+        <div className="px-4 py-2.5 bg-white border-t border-slate-200 flex items-center gap-2.5 overflow-x-auto shrink-0">
           {QUICK_EMOJIS.map(em => (
             <button
               key={em}
               type="button"
               onClick={() => setInputText(prev => `${prev}${em}`)}
-              className="text-lg hover:scale-125 transition-transform p-1"
+              className="text-xl hover:scale-125 transition-transform p-1"
             >
               {em}
             </button>
@@ -538,14 +538,14 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
       )}
 
       {/* WhatsApp-style Composer Bar */}
-      <form onSubmit={handleSendMessage} className="p-2.5 md:p-3 bg-[#F0F2F5] border-t border-slate-200 flex items-center gap-2 shrink-0">
+      <form onSubmit={handleSendMessage} className="p-2.5 sm:p-3 bg-[#F0F2F5] border-t border-slate-200 flex items-center gap-2 shrink-0">
         <button
           type="button"
           onClick={() => setShowEmojiPicker(prev => !prev)}
           aria-label="Emoji picker"
           className="p-2 text-slate-600 hover:bg-slate-200/70 rounded-full transition-colors shrink-0"
         >
-          <Smile className="w-5 h-5" />
+          <Smile className="w-5.5 h-5.5" />
         </button>
 
         <button
@@ -554,7 +554,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
           disabled={isUploading}
           aria-label="Attach PDF"
           title="Attach Encrypted PDF"
-          className="px-2.5 py-1.5 bg-white hover:bg-rose-50 text-rose-600 rounded-full text-xs font-black uppercase tracking-wider flex items-center gap-1 transition-colors shrink-0 border border-slate-200"
+          className="px-3 py-2 bg-white hover:bg-rose-50 text-rose-600 rounded-full text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-colors shrink-0 border border-slate-200"
         >
           {isUploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileText className="w-4 h-4" />}
           <span className="hidden sm:inline">PDF</span>
@@ -569,7 +569,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
           title="Attach Image or Document"
           className="p-2 text-slate-600 hover:bg-slate-200/70 rounded-full transition-colors shrink-0"
         >
-          <Paperclip className="w-5 h-5" />
+          <Paperclip className="w-5.5 h-5.5" />
         </button>
         <input ref={fileInputRef} type="file" className="hidden" onChange={(e) => handleFileChange(e, false)} accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.txt" />
 
@@ -578,15 +578,15 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
           value={inputText}
           onChange={(e) => setInputText(e.target.value)}
           placeholder="Type a message..."
-          className="flex-1 bg-white border border-slate-200 rounded-full px-4 py-2.5 text-sm focus:outline-none focus:border-[#075E54] transition-all min-w-0"
+          className="flex-1 bg-white border border-slate-200 rounded-full px-4 py-2.5 text-sm sm:text-base focus:outline-none focus:border-[#075E54] transition-all min-w-0"
         />
         <button
           type="submit"
           disabled={isSending || (!inputText.trim() && pendingAttachments.length === 0)}
           aria-label="Send message"
-          className="p-2.5 bg-[#075E54] hover:bg-[#064e46] text-white rounded-full disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-sm shrink-0"
+          className="p-3 bg-[#075E54] hover:bg-[#064e46] text-white rounded-full disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-sm shrink-0"
         >
-          {isSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+          {isSending ? <Loader2 className="w-4.5 h-4.5 animate-spin" /> : <Send className="w-4.5 h-4.5" />}
         </button>
       </form>
 
