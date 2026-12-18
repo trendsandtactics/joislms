@@ -5,6 +5,7 @@ import {
   Search,
   Menu,
   X,
+  ShieldCheck,
   LogOut,
   Key,
   Save,
@@ -32,13 +33,8 @@ import {
   hasSeededAlertsForUser,
   hasSeenAlert,
   initAlertTrackerForUser,
-  isAlertsEnabled,
   markAlertsSeen,
-  markServerNotificationsRead,
-  playAlertChime,
   requestAlertPermission,
-  setAlertsEnabled,
-  syncAndroidBackgroundSession,
   triggerDeviceAlert
 } from '../services/alertService';
 
@@ -68,7 +64,7 @@ interface HeaderProps {
   toggleMobileMenu: () => void;
   onLogout?: () => void;
   onNavigate?: (view: View) => void;
-  showToast?: (title: string, type: ToastType, description?: string, onClick?: () => void, actionLabel?: string) => void;
+  showToast?: (title: string, type: ToastType, description?: string) => void;
   isOnline?: boolean;
 }
 
@@ -77,6 +73,7 @@ export const Header: React.FC<HeaderProps> = ({
   baseRole,
   currentView,
   allowedViews,
+  setRole,
   currentUser,
   onUpdateUser,
   onPermissionsUpdated,
@@ -99,100 +96,78 @@ export const Header: React.FC<HeaderProps> = ({
   const searchRef = useRef<HTMLDivElement>(null);
 
   const [showNotifications, setShowNotifications] = useState(false);
-  const [notifications, setNotifications] = useState<NotificationItem[]>(() => {
-    try {
-      const raw = localStorage.getItem(`JOIS_REALTIME_INBOX_V1_${currentUser?.id || 'default'}`);
-      const parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed) ? parsed.slice(0, 25) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [isLiveConnected, setIsLiveConnected] = useState(false);
   const [alertPerm, setAlertPerm] = useState<AlertPermissionState>('prompt');
-  const [pushBannerDismissed, setPushBannerDismissed] = useState<boolean>(() => {
-    try {
-      return sessionStorage.getItem('JOIS_PUSH_BANNER_DISMISSED') === 'true';
-    } catch {
-      return false;
-    }
-  });
   const notifRef = useRef<HTMLDivElement>(null);
-
-  const getLocalReadSet = (userId?: string): Set<string> => {
-    try {
-      const raw = localStorage.getItem(`JOIS_READ_ALERTS_V1_${userId || currentUser?.id || 'default'}`);
-      const arr = raw ? JSON.parse(raw) : [];
-      return Array.isArray(arr) ? new Set(arr.filter((x) => typeof x === 'string')) : new Set();
-    } catch {
-      return new Set();
-    }
-  };
-
-  const persistLocalRead = (fps: string[], userId?: string) => {
-    const valid = fps.filter((f): f is string => typeof f === 'string' && f.length > 0);
-    if (valid.length === 0) return;
-    const set = getLocalReadSet(userId);
-    for (const fp of valid) set.add(fp);
-    const trimmed = Array.from(set).slice(-300);
-    try {
-      localStorage.setItem(`JOIS_READ_ALERTS_V1_${userId || currentUser?.id || 'default'}`, JSON.stringify(trimmed));
-    } catch {}
-    markServerNotificationsRead(valid);
-  };
 
   useEffect(() => {
     initAlertTrackerForUser(currentUser?.id);
     getAlertPermissionState().then(setAlertPerm).catch(() => {});
-    try {
-      const raw = localStorage.getItem(`JOIS_REALTIME_INBOX_V1_${currentUser?.id || 'default'}`);
-      const parsed = raw ? JSON.parse(raw) : [];
-      setNotifications(Array.isArray(parsed) ? parsed.slice(0, 25) : []);
-    } catch {
-      setNotifications([]);
-    }
   }, [currentUser?.id]);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(`JOIS_REALTIME_INBOX_V1_${currentUser?.id || 'default'}`, JSON.stringify(notifications.slice(0, 25)));
-    } catch {}
-  }, [notifications, currentUser?.id]);
-
   const handleEnableAlerts = async () => {
-    setAlertsEnabled(true);
     const next = await requestAlertPermission();
     setAlertPerm(next);
     if (next === 'granted') {
-      if (currentUser) {
-        await syncAndroidBackgroundSession(currentUser, role);
-      }
-      setPushBannerDismissed(true);
-      showToast?.('Push & In-App Alerts Enabled', 'success', 'You will receive instant notifications for messages, announcements, leaves & academic updates.');
+      showToast?.('Alerts Enabled', 'success', 'You will receive notifications for messages, announcements, leaves & academic updates.');
     } else if (next === 'denied') {
-      showToast?.('Permission Blocked', 'info', 'Enable notifications for JOIS LMS in your browser or device Settings.');
+      showToast?.('Permission Blocked', 'info', 'Enable notifications for JOIS LMS in your device Settings.');
     }
   };
 
-  const dismissPushBanner = () => {
-    setPushBannerDismissed(true);
-    try {
-      sessionStorage.setItem('JOIS_PUSH_BANNER_DISMISSED', 'true');
-    } catch {}
-  };
+  const canSwitchRole = baseRole === UserRole.ADMIN || baseRole === UserRole.FOUNDER;
 
   useEffect(() => {
     const loadQuickData = async () => {
       try {
-        const [students, staff] = await Promise.all([
+        const [students, staff, announcements, leaves] = await Promise.all([
           db.getAll('students').catch(() => []),
-          db.getAll('staff').catch(() => [])
+          db.getAll('staff').catch(() => []),
+          db.getAll('announcements').catch(() => []),
+          db.getAll('leaveRequests').catch(() => [])
         ]);
         setSearchData({ students: students || [], staff: staff || [] });
+
+        const items: NotificationItem[] = [];
+        (announcements || []).slice(-4).reverse().forEach((a: any) => {
+          items.push({
+            id: `anc-${a.id}`,
+            title: a.title || 'School Announcement',
+            subtitle: a.classId || a.class_id || 'All Classes',
+            view: View.COMMUNICATION,
+            type: 'announcement',
+            timestamp: a.createdAt
+          });
+        });
+
+        if (role === UserRole.ADMIN || role === UserRole.FOUNDER || role === UserRole.TEACHER) {
+          (leaves || [])
+            .filter((l: any) => l.status === 'Pending')
+            .slice(0, 3)
+            .forEach((l: any) => {
+              items.push({
+                id: `lv-${l.id}`,
+                title: `Pending Leave: ${l.studentName || l.staffName || 'Member'}`,
+                subtitle: `${l.startDate} to ${l.endDate}`,
+                view: View.LEAVE,
+                type: 'leave',
+                timestamp: l.requestDate
+              });
+            });
+        }
+        setNotifications(prev => {
+          const liveUnread = prev.filter(n => n.unread);
+          const merged = [...liveUnread];
+          for (const it of items) {
+            if (!merged.some(m => m.id === it.id)) merged.push(it);
+          }
+          return merged.slice(0, 20);
+        });
       } catch {}
     };
     loadQuickData();
-  }, [role]);
+  }, [role, showNotifications]);
 
   // Real-Time SSE Notification Stream + Reliable Feed Polling (Android / Serverless)
   useEffect(() => {
@@ -207,7 +182,6 @@ export const Header: React.FC<HeaderProps> = ({
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let feedTimer: ReturnType<typeof setInterval> | null = null;
     let sseConnected = false;
-    let serverMode: 'realtime' | 'serverless' = 'realtime';
 
     const resolveView = (raw?: string): View => {
       const values = Object.values(View) as string[];
@@ -234,22 +208,6 @@ export const Header: React.FC<HeaderProps> = ({
       };
     };
 
-    const openNotificationTarget = (note: NotificationItem) => {
-      const fp = note.fingerprint || note.id;
-      setNotifications(prev => prev.map(item => (item.id === note.id || (fp && item.fingerprint === fp)) ? { ...item, unread: false } : item));
-      if (fp) persistLocalRead([fp], currentUser?.id);
-      if (!allowedViews || allowedViews.includes(note.view)) {
-        onNavigate?.(note.view);
-        if (note.type === 'chat' && note.senderId) {
-          setTimeout(() => {
-            window.dispatchEvent(new CustomEvent('jois:open-chat', {
-              detail: { id: note.senderId, name: note.senderName || note.title, role: note.senderRole || 'User' }
-            }));
-          }, 50);
-        }
-      }
-    };
-
     const deliverIncomingAlert = (payload: any, notifyDevice: boolean) => {
       if (!payload?.title) return;
       const fp = payload.fingerprint || payload.id;
@@ -259,14 +217,7 @@ export const Header: React.FC<HeaderProps> = ({
       setNotifications(prev => [newNote, ...prev.filter(n => n.id !== newNote.id && (!fp || n.fingerprint !== fp))].slice(0, 25));
 
       if (notifyDevice) {
-        showToast?.(
-          newNote.title,
-          'info',
-          newNote.subtitle,
-          () => openNotificationTarget(newNote),
-          'View'
-        );
-        playAlertChime();
+        showToast?.(newNote.title, 'info', newNote.subtitle);
         triggerDeviceAlert({
           id: newNote.id,
           fingerprint: fp,
@@ -290,29 +241,27 @@ export const Header: React.FC<HeaderProps> = ({
         const res = await authFetch('/api/notifications/feed?limit=25');
         if (!res.ok) return;
         const data = await res.json();
-        if (data?.mode === 'serverless' || data?.mode === 'realtime') {
-          serverMode = data.mode;
-        }
         const items = Array.isArray(data?.items) ? data.items : [];
-        const localReadSet = getLocalReadSet(currentUser?.id);
         const alreadySeeded = hasSeededAlertsForUser(currentUser?.id);
 
         if (!alreadySeeded) {
-          // Record existing historical event fingerprints as baseline so only new real-time notifications appear
           const allFps = items.map((it: any) => it.fingerprint || it.id).filter(Boolean);
           markAlertsSeen(allFps, currentUser?.id);
+          const seedNotes = items.slice(0, 8).map((it: any) => ({
+            ...buildNoteFromPayload(it),
+            unread: it.category === 'chat'
+          }));
+          setNotifications(prev => {
+            const merged = [...prev];
+            for (const sn of seedNotes) {
+              if (!merged.some(m => m.id === sn.id || (sn.fingerprint && m.fingerprint === sn.fingerprint))) {
+                merged.push(sn);
+              }
+            }
+            return merged.slice(0, 25);
+          });
           return;
         }
-
-        // Sync read state for notifications already in the live inbox
-        setNotifications(prev =>
-          prev.map(n => {
-            const fp = n.fingerprint || n.id;
-            const feedItem = items.find((it: any) => (it.fingerprint || it.id) === fp);
-            const isRead = Boolean(feedItem?.read) || (fp ? localReadSet.has(fp) : false);
-            return isRead && n.unread ? { ...n, unread: false } : n;
-          })
-        );
 
         let detectedNew = false;
         for (const item of [...items].reverse()) {
@@ -367,12 +316,6 @@ export const Header: React.FC<HeaderProps> = ({
             if (dataLines.length === 0) continue;
             try {
               const payload = JSON.parse(dataLines.join('\n'));
-              if (eventName === 'connected') {
-                if (payload?.mode === 'serverless' || payload?.mode === 'realtime') {
-                  serverMode = payload.mode;
-                }
-                continue;
-              }
               window.dispatchEvent(new CustomEvent('jois:realtime', { detail: { eventName, payload } }));
               if (eventName === 'permissions_updated' && payload.permissions) {
                 onPermissionsUpdated?.(payload.permissions);
@@ -411,24 +354,19 @@ export const Header: React.FC<HeaderProps> = ({
     let tick = 0;
     feedTimer = setInterval(() => {
       tick += 1;
-      // Fast 4s real-time sync on serverless / disconnected SSE; 20s safety poll when stateful SSE is live
-      const fastPoll = !sseConnected || serverMode === 'serverless';
-      if (fastPoll || tick % 5 === 0) {
+      // Poll every 10s when SSE is down (e.g. Vercel serverless / mobile), or every 30s as backup
+      if (!sseConnected || tick % 3 === 0) {
         pollFeed();
       }
-    }, 4000);
+    }, 10000);
 
     const handleVisibilityOrOnline = () => {
       if (typeof document === 'undefined' || !document.hidden) {
         pollFeed();
       }
     };
-    const handlePushReceived = () => {
-      pollFeed();
-    };
     document.addEventListener('visibilitychange', handleVisibilityOrOnline);
     window.addEventListener('online', handleVisibilityOrOnline);
-    window.addEventListener('jois:push-received', handlePushReceived);
 
     return () => {
       cancelled = true;
@@ -438,7 +376,6 @@ export const Header: React.FC<HeaderProps> = ({
       if (feedTimer) clearInterval(feedTimer);
       document.removeEventListener('visibilitychange', handleVisibilityOrOnline);
       window.removeEventListener('online', handleVisibilityOrOnline);
-      window.removeEventListener('jois:push-received', handlePushReceived);
       controller.abort();
     };
   }, [currentUser?.id, role, isOnline]);
@@ -458,8 +395,6 @@ export const Header: React.FC<HeaderProps> = ({
   const unreadCount = useMemo(() => notifications.filter(n => n.unread).length, [notifications]);
 
   const markAllNotificationsRead = () => {
-    const fps = notifications.map(n => n.fingerprint || n.id).filter((f): f is string => Boolean(f));
-    persistLocalRead(fps, currentUser?.id);
     setNotifications(prev => prev.map(n => ({ ...n, unread: false })));
   };
 
@@ -540,22 +475,22 @@ export const Header: React.FC<HeaderProps> = ({
   return (
     <header className="bg-white border-b border-slate-200 sticky top-0 z-40 safe-top shrink-0">
       <div className="h-[2.5px] w-full jois-gradient-bar" />
-      <div className="h-16 flex items-center justify-between px-3 sm:px-4 md:px-6 gap-2">
+      <div className="h-14 md:h-16 flex items-center justify-between px-3 sm:px-4 md:px-6 gap-2">
         <div className="flex items-center gap-2.5 flex-1 min-w-0">
           <button
             onClick={toggleMobileMenu}
             aria-label="Toggle navigation menu"
-            className="md:hidden p-2 text-slate-600 hover:bg-slate-100 rounded-xl active:scale-95 shrink-0"
+            className="md:hidden p-2 text-slate-600 hover:bg-slate-100 rounded-xl active:scale-95"
           >
-            <Menu className="w-6 h-6" />
+            <Menu className="w-5 h-5" />
           </button>
 
           {/* Mobile Brand & Active View Title */}
-          <div className="flex items-center gap-2.5 sm:hidden min-w-0">
-            <img src={JOIS_LOCAL_LOGO} alt="JOIS" className="w-10 h-10 rounded-xl object-contain shrink-0" />
+          <div className="flex items-center gap-2 sm:hidden min-w-0">
+            <img src={JOIS_LOCAL_LOGO} alt="JOIS" className="w-7 h-7 rounded-lg object-contain shrink-0" />
             <div className="min-w-0">
-              <p className="text-[15px] font-black text-slate-900 leading-tight truncate">{currentView}</p>
-              <p className="text-[11px] font-bold text-blue-600 uppercase tracking-wider mt-0.5 leading-none truncate">{role}</p>
+              <p className="text-xs font-black text-slate-900 leading-none truncate">{currentView}</p>
+              <p className="text-[9px] font-bold text-blue-600 uppercase tracking-wider mt-0.5 leading-none">{role}</p>
             </div>
           </div>
 
@@ -619,6 +554,20 @@ export const Header: React.FC<HeaderProps> = ({
             {mobileSearchOpen ? <X className="w-5 h-5" /> : <Search className="w-5 h-5" />}
           </button>
 
+          {canSwitchRole && (
+            <div className="hidden lg:block relative">
+              <select
+                aria-label="Preview role mode"
+                value={role}
+                onChange={(e) => setRole(e.target.value as UserRole)}
+                className="bg-slate-50 text-[11px] font-bold text-slate-700 uppercase tracking-wider rounded-lg border border-slate-200 px-3 py-1.5 outline-none cursor-pointer pr-8 hover:bg-white transition-colors"
+              >
+                {Object.values(UserRole).map((r) => <option key={r} value={r}>{r} Mode</option>)}
+              </select>
+              <ShieldCheck className="absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" aria-hidden="true" />
+            </div>
+          )}
+
           <div ref={notifRef} className="relative">
             <button
               onClick={() => setShowNotifications(prev => !prev)}
@@ -655,19 +604,6 @@ export const Header: React.FC<HeaderProps> = ({
                         className="text-[10px] font-bold text-blue-600 hover:underline"
                       >
                         Mark read
-                      </button>
-                    )}
-                    {notifications.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const fps = notifications.map(n => n.fingerprint || n.id).filter((f): f is string => Boolean(f));
-                          persistLocalRead(fps, currentUser?.id);
-                          setNotifications([]);
-                        }}
-                        className="text-[10px] font-bold text-slate-400 hover:text-rose-500"
-                      >
-                        Clear
                       </button>
                     )}
                     <span className="text-[10px] font-bold text-slate-400">{notifications.length}</span>
@@ -711,8 +647,6 @@ export const Header: React.FC<HeaderProps> = ({
                         <button
                           key={n.id}
                           onClick={() => {
-                            const fp = n.fingerprint || n.id;
-                            if (fp) persistLocalRead([fp], currentUser?.id);
                             setNotifications(prev => prev.map(item => item.id === n.id ? { ...item, unread: false } : item));
                             if (!allowedViews || allowedViews.includes(n.view)) {
                               onNavigate?.(n.view);
@@ -760,52 +694,11 @@ export const Header: React.FC<HeaderProps> = ({
             <img
               src={currentUser?.image || `https://api.dicebear.com/7.x/avataaars/svg?seed=${currentUser?.id || 'JOIS'}`}
               alt="User Avatar"
-              className="w-9 h-9 sm:w-8 sm:h-8 rounded-xl object-cover border border-slate-200"
+              className="w-8 h-8 rounded-xl object-cover border border-slate-200"
             />
           </button>
-
-          {onLogout && (
-            <button
-              type="button"
-              onClick={onLogout}
-              aria-label="Logout"
-              title="Logout"
-              className="md:hidden p-2 text-rose-500 hover:text-rose-600 hover:bg-rose-50 rounded-xl active:scale-95 transition-colors"
-            >
-              <LogOut className="w-5 h-5" />
-            </button>
-          )}
         </div>
       </div>
-
-      {/* In-App Push Notifications Opt-In Banner */}
-      {alertPerm === 'prompt' && isAlertsEnabled() && !pushBannerDismissed && (
-        <div className="px-3 sm:px-6 py-2 bg-blue-50 border-t border-blue-100 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <BellRing className="w-4 h-4 text-blue-600 shrink-0" />
-            <p className="text-[11px] sm:text-xs font-bold text-blue-900 truncate">
-              Enable push notifications for instant messages, announcements &amp; school updates
-            </p>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={handleEnableAlerts}
-              className="px-3 py-1 rounded-lg bg-blue-600 text-white text-[10px] sm:text-[11px] font-black uppercase tracking-wider hover:bg-blue-700"
-            >
-              Enable
-            </button>
-            <button
-              type="button"
-              onClick={dismissPushBanner}
-              aria-label="Dismiss push notifications prompt"
-              className="p-1 text-blue-400 hover:text-blue-700 rounded-lg"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* Expandable Mobile Search Bar */}
       {mobileSearchOpen && (
@@ -866,68 +759,75 @@ export const Header: React.FC<HeaderProps> = ({
                 <div className="flex-1 min-w-0 pr-6">
                   <p className="text-[10px] font-black text-blue-600 uppercase tracking-[0.2em] mb-1">User Account</p>
                   <h3 className="text-lg sm:text-xl font-black text-slate-900 leading-tight mb-1 truncate">{currentUser?.name || currentUser?.firstName}</h3>
-                  <p className="text-[11px] text-slate-500 font-bold uppercase tracking-wider">
-                    {baseRole} Level Access{currentUser?.phone ? ` • ${currentUser.phone}` : ''}
-                  </p>
+                  <p className="text-[11px] text-slate-500 font-bold uppercase tracking-wider">{role} Level Access</p>
                 </div>
               </div>
 
-              <div className="space-y-4 p-4 sm:p-5 bg-slate-50 rounded-2xl border border-slate-100">
-                <h4 className="text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] flex items-center gap-2">
-                  <Key className="w-3.5 h-3.5" /> Security &amp; Update Password
-                </h4>
-                <div className="space-y-2">
-                  <label htmlFor="profile-current-password" className="text-[9px] font-bold text-slate-400 uppercase ml-1">Current Password</label>
-                  <input
-                    id="profile-current-password"
-                    type="password"
-                    placeholder="Enter current password..."
-                    value={currentPassword}
-                    onChange={(e) => setCurrentPassword(e.target.value)}
-                    className="w-full px-4 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-bold outline-none focus:border-blue-500"
-                  />
-                  <label htmlFor="profile-new-password" className="text-[9px] font-bold text-slate-400 uppercase ml-1 block pt-1">New Password</label>
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <div className="relative flex-1">
-                      <input
-                        id="profile-new-password"
-                        type={showNewPassword ? 'text' : 'password'}
-                        placeholder="New password (min 8 chars)..."
-                        value={newPassword}
-                        onChange={(e) => setNewPassword(e.target.value)}
-                        className="w-full px-4 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-bold outline-none focus:border-blue-500 pr-10"
-                      />
+              {canSwitchRole && (
+                <div className="lg:hidden space-y-2 p-4 bg-blue-50/60 rounded-2xl border border-blue-100">
+                  <label className="text-[10px] font-black text-blue-700 uppercase tracking-widest flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5" /> Switch Preview Mode
+                  </label>
+                  <select
+                    value={role}
+                    onChange={(e) => setRole(e.target.value as UserRole)}
+                    className="w-full bg-white text-xs font-bold text-slate-800 uppercase tracking-wider rounded-xl border border-blue-200 px-3 py-2.5 outline-none"
+                  >
+                    {Object.values(UserRole).map((r) => <option key={r} value={r}>{r} Mode</option>)}
+                  </select>
+                </div>
+              )}
+
+              {(role === UserRole.TEACHER || role === UserRole.PARENT || role === UserRole.TRANSPORT) && (
+                <div className="space-y-4 p-4 sm:p-5 bg-slate-50 rounded-2xl border border-slate-100">
+                  <h4 className="text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] flex items-center gap-2">
+                    <Key className="w-3.5 h-3.5" /> Security & Privacy
+                  </h4>
+                  <div className="space-y-2">
+                    <label htmlFor="profile-current-password" className="text-[9px] font-bold text-slate-400 uppercase ml-1">Current Password</label>
+                    <input
+                      id="profile-current-password"
+                      type="password"
+                      placeholder="Enter current password..."
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      className="w-full px-4 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-bold outline-none focus:border-blue-500"
+                    />
+                    <label htmlFor="profile-new-password" className="text-[9px] font-bold text-slate-400 uppercase ml-1 block pt-1">New Password</label>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <div className="relative flex-1">
+                        <input
+                          id="profile-new-password"
+                          type={showNewPassword ? 'text' : 'password'}
+                          placeholder="New password (min 8 chars)..."
+                          value={newPassword}
+                          onChange={(e) => setNewPassword(e.target.value)}
+                          className="w-full px-4 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-bold outline-none focus:border-blue-500 pr-10"
+                        />
+                        <button
+                          type="button"
+                          aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
+                          onClick={() => setShowNewPassword(!showNewPassword)}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                        >
+                          {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
                       <button
-                        type="button"
-                        aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
-                        onClick={() => setShowNewPassword(!showNewPassword)}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                        onClick={handleUpdatePassword}
+                        disabled={isUpdating}
+                        className="bg-slate-900 text-white px-4 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center justify-center gap-2 active:scale-95 disabled:opacity-50"
                       >
-                        {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        {isUpdating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} Update
                       </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={handleUpdatePassword}
-                      disabled={isUpdating}
-                      className="bg-slate-900 text-white px-4 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center justify-center gap-2 active:scale-95 disabled:opacity-50"
-                    >
-                      {isUpdating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} Update
-                    </button>
                   </div>
                 </div>
-              </div>
+              )}
 
               <div className="flex gap-3">
-                <button type="button" onClick={() => setShowProfile(false)} className="flex-1 bg-slate-100 text-slate-700 py-3 rounded-2xl text-[10px] font-black uppercase tracking-widest hover:bg-slate-200 transition-all">Close</button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowProfile(false);
-                    onLogout?.();
-                  }}
-                  className="flex-1 bg-rose-500 text-white py-3 rounded-2xl text-[10px] font-black uppercase tracking-widest shadow-lg shadow-rose-100 flex items-center justify-center gap-2 hover:bg-rose-600 transition-all active:scale-95"
-                >
+                <button onClick={() => setShowProfile(false)} className="flex-1 bg-slate-100 text-slate-700 py-3 rounded-2xl text-[10px] font-black uppercase tracking-widest hover:bg-slate-200 transition-all">Close</button>
+                <button onClick={onLogout} className="flex-1 bg-rose-500 text-white py-3 rounded-2xl text-[10px] font-black uppercase tracking-widest shadow-lg shadow-rose-100 flex items-center justify-center gap-2 hover:bg-rose-600 transition-all active:scale-95">
                   <LogOut className="w-4 h-4" /> Logout
                 </button>
               </div>

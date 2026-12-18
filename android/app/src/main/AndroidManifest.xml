@@ -38,17 +38,6 @@
             android:name=".JoisAlertJobService"
             android:permission="android.permission.BIND_JOB_SERVICE"
             android:exported="false" />
-        <service
-            android:name=".JoisRealtimeService"
-            android:foregroundServiceType="dataSync"
-            android:exported="false" />
-        <receiver
-            android:name=".JoisBootReceiver"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-            </intent-filter>
-        </receiver>
     </application>
 
     <!-- Permissions -->
@@ -58,6 +47,4 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 </manifest>

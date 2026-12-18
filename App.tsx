@@ -21,13 +21,11 @@ import { authFetch, clearAllClientData, db, getAuthToken } from './services/pers
 import { cryptoService } from './services/cryptoService';
 import {
   clearAndroidBackgroundSession,
-  ensureWebPushSubscription,
   initAlertTrackerForUser,
   isNativeAndroid,
   listenForAlertTaps,
   requestAlertPermission,
-  syncAndroidBackgroundSession,
-  unsubscribeWebPush
+  syncAndroidBackgroundSession
 } from './services/alertService';
 
 const PERMISSIONS_KEY = 'JOIS_ROLE_PERMISSIONS_V2';
@@ -68,21 +66,6 @@ function sanitizePermissionsMap(raw: any): Record<UserRole, View[]> {
     cleaned[r] = filtered;
   }
   return cleaned;
-}
-
-function sanitizeClientUser(rawUser: any, userRole: UserRole): any {
-  const safeUser = rawUser ? { ...rawUser } : {};
-  delete safeUser.password;
-  if (
-    safeUser.id === 'ADM-001' ||
-    ((userRole === UserRole.ADMIN || safeUser.role === 'Admin') &&
-      (/^sathya/i.test(String(safeUser.name || '')) || /^sathya/i.test(String(safeUser.firstName || ''))))
-  ) {
-    safeUser.name = 'Admin';
-    safeUser.firstName = 'Admin';
-    safeUser.lastName = '';
-  }
-  return safeUser;
 }
 
 function App() {
@@ -145,22 +128,17 @@ function App() {
           cryptoService.setSessionKey(me.e2eeKey);
         }
         const verifiedRole = (me.role as UserRole) || savedRole;
-        const safeUser = sanitizeClientUser(savedUser ? { ...savedUser, ...(me.user || {}) } : me.user, verifiedRole);
-        const nextBaseRole = (savedBase && (verifiedRole === UserRole.ADMIN || verifiedRole === UserRole.FOUNDER)) ? savedBase : verifiedRole;
-        try {
-          localStorage.setItem('JOIS_AUTH_SESSION', JSON.stringify({ user: safeUser, role: verifiedRole, baseRole: nextBaseRole }));
-        } catch {}
+        const safeUser = savedUser ? { ...savedUser } : me.user;
+        delete safeUser.password;
         setUser(safeUser);
         setRole(verifiedRole);
-        setBaseRole(nextBaseRole);
+        setBaseRole((savedBase && (verifiedRole === UserRole.ADMIN || verifiedRole === UserRole.FOUNDER)) ? savedBase : verifiedRole);
         initAlertTrackerForUser(safeUser?.id);
         setIsAuthenticated(true);
         syncPermissionsFromServer();
         syncAndroidBackgroundSession(safeUser, verifiedRole);
         if (isNativeAndroid()) {
           requestAlertPermission().catch(() => {});
-        } else {
-          ensureWebPushSubscription().catch(() => {});
         }
       } catch {
         clearAllClientData();
@@ -207,15 +185,9 @@ function App() {
     };
   }, []);
 
-  const showToast = useCallback((
-    title: string,
-    type: ToastType = 'success',
-    description?: string,
-    onClick?: () => void,
-    actionLabel?: string
-  ) => {
+  const showToast = useCallback((title: string, type: ToastType = 'success', description?: string) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setToasts(prev => [...prev, { id, title, type, description, onClick, actionLabel }]);
+    setToasts(prev => [...prev, { id, title, type, description }]);
   }, []);
 
   const removeToast = useCallback((id: string) => {
@@ -223,7 +195,8 @@ function App() {
   }, []);
 
   const handleLoginSuccess = (loggedInUser: any, userRole: UserRole) => {
-    const safeUser = sanitizeClientUser(loggedInUser, userRole);
+    const safeUser = loggedInUser ? { ...loggedInUser } : {};
+    delete safeUser.password;
     setUser(safeUser);
     setRole(userRole);
     setBaseRole(userRole);
@@ -236,8 +209,6 @@ function App() {
     syncAndroidBackgroundSession(safeUser, userRole);
     if (isNativeAndroid()) {
       requestAlertPermission().catch(() => {});
-    } else {
-      ensureWebPushSubscription().catch(() => {});
     }
     showToast(`Welcome back, ${safeUser.name || safeUser.firstName}`, 'success');
   };
@@ -273,7 +244,6 @@ function App() {
   }, []);
 
   const handleLogout = async () => {
-    await unsubscribeWebPush().catch(() => {});
     try {
       await authFetch('/api/auth/logout', { method: 'POST' });
     } catch {}
@@ -309,36 +279,18 @@ function App() {
       academics: View.ACADEMICS,
       attendance: View.ATTENDANCE,
       transport: View.TRANSPORT,
-      'bus tracking': View.TRANSPORT,
       safety: View.SAFETY,
-      security: View.SAFETY,
       fees: View.FEES,
-      finance: View.FEES,
       documents: View.DOCUMENTS,
       communication: View.COMMUNICATION,
       messages: View.COMMUNICATION,
       staff: View.STAFF,
       settings: View.SETTINGS,
-      leave: View.LEAVE,
-      'leave requests': View.LEAVE
+      leave: View.LEAVE
     };
 
     if (viewParam && viewMap[viewParam.toLowerCase()]) {
       setCurrentView(viewMap[viewParam.toLowerCase()]);
-    }
-    const senderIdParam = params.get('senderId');
-    const categoryParam = params.get('category');
-    if (categoryParam === 'chat' && senderIdParam) {
-      setCurrentView(View.COMMUNICATION);
-      setTimeout(() => {
-        window.dispatchEvent(new CustomEvent('jois:open-chat', {
-          detail: {
-            id: senderIdParam,
-            name: params.get('senderName') || 'User',
-            role: params.get('senderRole') || 'User'
-          }
-        }));
-      }, 250);
     }
 
     if (actionParam === 'share-target') {
@@ -363,30 +315,8 @@ function App() {
     }
 
     const handleSwMessage = (event: MessageEvent) => {
-      if (!event.data) return;
-      if (event.data.type === 'SYNC_COMPLETED') {
+      if (event.data && event.data.type === 'SYNC_COMPLETED') {
         showToast('Background Sync Complete', 'success', `Synced task: ${event.data.tag}`);
-      } else if (event.data.type === 'PUSH_RECEIVED') {
-        window.dispatchEvent(new CustomEvent('jois:push-received', { detail: event.data.payload }));
-      } else if (event.data.type === 'NOTIFICATION_CLICKED') {
-        const payload = event.data.payload || {};
-        const validViews = Object.values(View) as string[];
-        const targetView = payload.view && validViews.includes(payload.view)
-          ? (payload.view as View)
-          : View.DASHBOARD;
-        setCurrentView(targetView);
-        setIsMobileMenuOpen(false);
-        if (payload.category === 'chat' && payload.senderId) {
-          setTimeout(() => {
-            window.dispatchEvent(new CustomEvent('jois:open-chat', {
-              detail: {
-                id: payload.senderId,
-                name: payload.senderName || 'User',
-                role: payload.senderRole || 'User'
-              }
-            }));
-          }, 120);
-        }
       }
     };
 
@@ -531,7 +461,6 @@ function App() {
             setIsMobileMenuOpen(false);
           }}
           onClose={() => setIsMobileMenuOpen(false)}
-          onLogout={handleLogout}
         />
       </div>
 

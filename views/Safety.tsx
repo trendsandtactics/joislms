@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
-import { Camera, Shield, Columns2, Monitor, ShieldAlert, X, Search, Settings, Plus, Trash2 } from 'lucide-react';
+import { Camera, Shield, Columns2, Monitor, ShieldAlert, X, Search, Radio, Settings, Plus, Trash2 } from 'lucide-react';
 import { CctvPlayer } from '../components/CctvPlayer';
 import { Camera as CameraType, UserRole } from '../types';
 import { db } from '../services/persistence';
@@ -112,8 +112,8 @@ export const Safety: React.FC<SafetyProps> = ({ role, showToast }) => {
   };
 
   const gridClasses = {
-    1: 'grid-cols-1 w-full',
-    2: 'grid-cols-1 lg:grid-cols-2 w-full'
+    1: 'grid-cols-1 max-w-5xl mx-auto w-full',
+    2: 'grid-cols-1 lg:grid-cols-2'
   };
 
   return (
@@ -183,49 +183,42 @@ export const Safety: React.FC<SafetyProps> = ({ role, showToast }) => {
         </div>
       </aside>
 
-      <div className="flex-1 flex flex-col min-w-0 p-3 sm:p-5 md:p-6 bg-slate-50 overflow-y-auto pb-20 md:pb-6">
-        <div className="flex flex-wrap justify-between items-center gap-3 mb-4 shrink-0 bg-white border border-slate-200 rounded-2xl p-3.5 sm:px-5 shadow-sm">
-          <div className="flex items-center gap-3 min-w-0">
+      <div className="flex-1 flex flex-col min-w-0 p-4 md:p-6 bg-slate-50 overflow-y-auto">
+        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-4 shrink-0 bg-white border border-slate-200 rounded-2xl p-4 md:px-6 shadow-sm">
+          <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-blue-50 border border-blue-100 shrink-0">
               <Shield className="w-5 h-5 text-blue-600" />
             </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-base sm:text-xl font-bold text-slate-900 tracking-tight leading-tight">Classroom Cameras</h2>
-                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold uppercase tracking-wider">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                  {cameras.length} Live
-                </span>
-              </div>
-              <p className="text-xs text-slate-500 font-medium mt-0.5 truncate">Live classroom &amp; campus surveillance feeds</p>
+            <div>
+              <h2 className="text-lg md:text-xl font-bold text-slate-900 tracking-tight leading-tight">Classroom Cameras</h2>
+              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mt-0.5">Monitoring Junior Odyssey classroom feeds in real-time.</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 p-1 rounded-xl">
+          <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 p-1.5 rounded-xl shadow-sm">
             <button
               onClick={() => { setSelectedCamId(cameras[0]?.id || null); setGridSize(1); }}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${gridSize === 1 && selectedCamId ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${gridSize === 1 && selectedCamId ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
             >
               <Monitor className="w-4 h-4" />
-              <span className="hidden sm:inline">Single</span>
+              <span className="hidden sm:inline">Single View</span>
             </button>
             <button
               onClick={() => { setSelectedCamId(null); setGridSize(2); }}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${gridSize === 2 && !selectedCamId ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${gridSize === 2 && !selectedCamId ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
             >
               <Columns2 className="w-4 h-4" />
-              <span className="hidden sm:inline">Grid</span>
+              <span className="hidden sm:inline">Dual View</span>
             </button>
             {canManage && (
               <>
-                <div className="w-px h-5 bg-slate-200 mx-0.5"></div>
+                <div className="w-px h-5 bg-slate-200 mx-1"></div>
                 <button
                   onClick={() => setShowSettingsModal(true)}
                   aria-label="Manage camera streams"
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 text-slate-600 hover:text-slate-900 hover:bg-white rounded-lg text-xs font-semibold transition-all"
+                  className="p-1.5 text-slate-500 hover:text-slate-800 hover:bg-white rounded-lg transition-all"
                 >
                   <Settings className="w-4 h-4" />
-                  <span className="hidden sm:inline">Manage</span>
                 </button>
               </>
             )}
@@ -236,7 +229,7 @@ export const Safety: React.FC<SafetyProps> = ({ role, showToast }) => {
         <div className="xl:hidden flex items-center gap-2 overflow-x-auto no-scrollbar mb-4 pb-1 shrink-0">
           <button
             onClick={() => { setSelectedCamId(null); setGridSize(2); }}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${!selectedCamId ? 'bg-blue-600 text-white shadow-sm' : 'bg-white border border-slate-200 text-slate-600'}`}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap ${!selectedCamId ? 'bg-blue-600 text-white' : 'bg-white border border-slate-200 text-slate-600'}`}
           >
             All Cameras ({cameras.length})
           </button>
@@ -244,19 +237,34 @@ export const Safety: React.FC<SafetyProps> = ({ role, showToast }) => {
             <button
               key={cam.id}
               onClick={() => { setSelectedCamId(cam.id); setGridSize(1); }}
-              className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap flex items-center gap-1.5 transition-all ${selectedCamId === cam.id ? 'bg-blue-600 text-white shadow-sm' : 'bg-white border border-slate-200 text-slate-600'}`}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap ${selectedCamId === cam.id ? 'bg-blue-600 text-white' : 'bg-white border border-slate-200 text-slate-600'}`}
             >
-              <span className={`w-1.5 h-1.5 rounded-full ${selectedCamId === cam.id ? 'bg-white' : 'bg-emerald-500'}`} />
               {cam.name}
             </button>
           ))}
         </div>
 
-        {/* Camera Feed Grid */}
-        <div className="flex-1 min-h-[280px] flex flex-col">
-          <div className={`grid ${gridClasses[gridSize]} gap-4 flex-1 h-full auto-rows-fr`}>
+        <div className="mb-4 bg-blue-50/80 border border-blue-200 rounded-2xl p-3.5 px-5 flex items-center justify-between gap-3 text-slate-800 shrink-0">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-blue-100 border border-blue-200 flex items-center justify-center shrink-0">
+              <Radio className="w-4 h-4 text-blue-600 animate-pulse" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs font-bold text-slate-900">Active Classroom Feeds:</span>
+                <span className="text-[11px] font-bold bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-md border border-emerald-200">
+                  {cameras.length} Streams Online
+                </span>
+              </div>
+              <p className="text-[10px] text-slate-500 font-medium mt-0.5">Supports YouTube Live, HLS (.m3u8), and RTSP gateway feeds.</p>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex-1 min-h-[320px] flex flex-col bg-white border border-slate-200 rounded-2xl p-4 shadow-sm overflow-hidden">
+          <div className={`grid ${gridClasses[gridSize]} gap-4 h-full auto-rows-fr overflow-y-auto no-scrollbar items-stretch`}>
             {displayedCameras.map((cam) => (
-              <div key={cam.id} className="w-full h-full min-h-[280px] flex">
+              <div key={cam.id} className="relative w-full h-full min-h-[240px] aspect-video rounded-xl overflow-hidden border border-slate-200 bg-slate-950 group shadow-sm">
                 <CctvPlayer
                   url={cam.streamUrl}
                   name={cam.name}
@@ -270,35 +278,35 @@ export const Safety: React.FC<SafetyProps> = ({ role, showToast }) => {
       </div>
 
       {fullScreenCam && (
-        <div role="dialog" aria-modal="true" className="fixed inset-0 z-[100] bg-slate-950/95 backdrop-blur-md flex flex-col p-3 sm:p-5">
-          <div className="flex justify-between items-center mb-3 w-full">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 bg-blue-600 rounded-xl flex items-center justify-center text-white shrink-0">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-[100] bg-slate-950/95 backdrop-blur-md flex flex-col p-4">
+          <div className="flex justify-between items-center mb-4 px-2">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 bg-blue-600 rounded-xl flex items-center justify-center text-white">
                 <Monitor className="w-5 h-5" />
               </div>
-              <div className="min-w-0">
-                <h3 className="text-base sm:text-xl font-bold text-white leading-tight truncate">{fullScreenCam.name}</h3>
-                <p className="text-[11px] font-semibold text-slate-400 mt-0.5 truncate">{fullScreenCam.location}</p>
+              <div>
+                <h3 className="text-lg md:text-xl font-bold text-white leading-tight">{fullScreenCam.name}</h3>
+                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mt-0.5">{fullScreenCam.location}</p>
               </div>
             </div>
-            <button onClick={() => setFullScreenCam(null)} aria-label="Exit fullscreen" className="w-10 h-10 bg-white/10 hover:bg-white/20 text-white rounded-xl flex items-center justify-center shrink-0 transition-colors">
+            <button onClick={() => setFullScreenCam(null)} aria-label="Exit fullscreen" className="w-10 h-10 bg-white/10 text-white rounded-xl flex items-center justify-center">
               <X className="w-5 h-5" />
             </button>
           </div>
-          <div className="flex-1 min-h-0 w-full">
-            <CctvPlayer url={fullScreenCam.streamUrl} name={fullScreenCam.name} location={fullScreenCam.location} isMuted={false} isFullscreen />
+          <div className="flex-1 relative rounded-2xl overflow-hidden border border-white/10 bg-black">
+            <CctvPlayer url={fullScreenCam.streamUrl} name={fullScreenCam.name} location={fullScreenCam.location} isMuted={false} />
           </div>
-          <div className="mt-3 flex flex-wrap justify-between items-center gap-3 w-full">
+          <div className="mt-4 flex flex-wrap justify-between items-center gap-3 px-2">
             <div className="flex items-center gap-2 bg-white/5 px-3 py-1.5 rounded-lg border border-white/10">
               <div className="w-2 h-2 bg-emerald-500 rounded-full animate-pulse"></div>
-              <span className="text-[11px] font-bold text-emerald-400 uppercase tracking-wider">Live Stream Active</span>
+              <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-widest">Live Stream Active</span>
             </div>
             <div className="flex gap-2">
-              <button onClick={() => handleFlagEvent(fullScreenCam)} className="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-bold flex items-center gap-2 transition-colors">
-                <ShieldAlert className="w-4 h-4" /> Flag Event
+              <button onClick={() => handleFlagEvent(fullScreenCam)} className="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-[10px] font-bold uppercase tracking-widest flex items-center gap-2">
+                <ShieldAlert className="w-3.5 h-3.5" /> Flag Event
               </button>
-              <button onClick={() => handleCaptureStill(fullScreenCam)} className="px-4 py-2 bg-white/10 hover:bg-white/20 text-white rounded-xl text-xs font-bold flex items-center gap-2 transition-colors">
-                <Camera className="w-4 h-4" /> Capture Still
+              <button onClick={() => handleCaptureStill(fullScreenCam)} className="px-4 py-2 bg-white/10 hover:bg-white/20 text-white rounded-lg text-[10px] font-bold uppercase tracking-widest flex items-center gap-2">
+                <Camera className="w-3.5 h-3.5" /> Capture Still
               </button>
             </div>
           </div>

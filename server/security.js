@@ -133,7 +133,7 @@ function getBootstrapAccounts() {
     : ['JO!$@Future', 'Sathya@123', 'Admin@123']
   ).map(p => hashPassword(p));
   accounts.push({
-    user: { id: 'ADM-001', name: 'Admin', firstName: 'Admin', lastName: '', phone: adminPhone, role: 'Admin' },
+    user: { id: 'ADM-001', name: 'Sathya Mohanasundaram', firstName: 'Sathya', phone: adminPhone, role: 'Admin' },
     role: 'Admin',
     phones: [adminPhone],
     passwordHashes: adminPasswords
@@ -147,7 +147,7 @@ function getBootstrapAccounts() {
     : ['JO!$@Founder', 'Sathya@123', 'Founder@123']
   ).map(p => hashPassword(p));
   accounts.push({
-    user: { id: 'FND-001', name: 'School Founder', firstName: 'Founder', lastName: '', phone: founderPhones[0], role: 'Founder' },
+    user: { id: 'FND-001', name: 'School Founder', firstName: 'Founder', phone: founderPhones[0], role: 'Founder' },
     role: 'Founder',
     phones: founderPhones,
     passwordHashes: founderPasswords
@@ -172,19 +172,6 @@ function getBootstrapAccounts() {
 }
 
 const BOOTSTRAP_ACCOUNTS = getBootstrapAccounts();
-
-export function getDefaultAdminSeedConfig() {
-  return {
-    id: 'ADM-001',
-    firstName: 'Admin',
-    lastName: '',
-    name: 'Admin',
-    phone: (process.env.ADMIN_PHONE || '9940455190').replace(/\s+/g, ''),
-    role: 'Admin',
-    status: 'Active',
-    defaultPassword: process.env.ADMIN_PASSWORD || 'JO!$@Future'
-  };
-}
 
 export function findBootstrapAccount(cleanPhone, password) {
   for (const acc of BOOTSTRAP_ACCOUNTS) {
