@@ -338,6 +338,48 @@ const TABLE_DEFINITIONS = [
         views JSON NOT NULL,
         updated_by VARCHAR(255),
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`],
+  ['notification_events', `CREATE TABLE IF NOT EXISTS notification_events (
+        id VARCHAR(255) PRIMARY KEY,
+        fingerprint VARCHAR(255) NOT NULL,
+        payload JSON NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`],
+  ['push_subscriptions', `CREATE TABLE IF NOT EXISTS push_subscriptions (
+        id VARCHAR(255) PRIMARY KEY,
+        endpoint TEXT NOT NULL,
+        endpoint_hash VARCHAR(64) NOT NULL,
+        user_id VARCHAR(255) NOT NULL,
+        parent_id VARCHAR(255),
+        role VARCHAR(100) NOT NULL,
+        phone VARCHAR(50),
+        class_assigned VARCHAR(255),
+        program VARCHAR(255),
+        p256dh TEXT NOT NULL,
+        auth TEXT NOT NULL,
+        user_agent VARCHAR(255),
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uniq_endpoint_hash (endpoint_hash)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`],
+  ['push_config', `CREATE TABLE IF NOT EXISTS push_config (
+        id VARCHAR(64) PRIMARY KEY,
+        public_key TEXT NOT NULL,
+        private_key TEXT NOT NULL,
+        subject VARCHAR(255) NOT NULL,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`],
+  ['notification_reads', `CREATE TABLE IF NOT EXISTS notification_reads (
+        id VARCHAR(255) PRIMARY KEY,
+        user_id VARCHAR(255) NOT NULL,
+        fingerprint VARCHAR(255) NOT NULL,
+        read_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uniq_user_fp (user_id, fingerprint)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`],
+  ['app_meta', `CREATE TABLE IF NOT EXISTS app_meta (
+        meta_key VARCHAR(100) PRIMARY KEY,
+        meta_value VARCHAR(255) NOT NULL,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`]
 ];
 

@@ -27,7 +27,8 @@
     "mysql2": "^3.23.2",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
-    "recharts": "^3.5.1"
+    "recharts": "^3.5.1",
+    "web-push": "^4.0.0"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",

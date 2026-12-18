@@ -53,6 +53,7 @@ public class JoisAlertsPlugin extends Plugin {
     public static final String KEY_USER_ID = "user_id";
     public static final String KEY_USER_ROLE = "user_role";
     public static final String KEY_ENABLED = "alerts_enabled";
+    public static final String KEY_REALTIME_ENABLED = "realtime_service_enabled";
     public static final String KEY_SEEN_FINGERPRINTS = "seen_fingerprints";
     public static final String KEY_SEEDED = "alerts_seeded";
 
@@ -72,6 +73,54 @@ public class JoisAlertsPlugin extends Plugin {
         if (getActivity() != null && getActivity().getIntent() != null) {
             extractIntentAction(getActivity().getIntent());
         }
+    }
+
+    @Override
+    protected void handleOnResume() {
+        super.handleOnResume();
+        updateRealtimeServiceForegroundState(true);
+    }
+
+    @Override
+    protected void handleOnPause() {
+        super.handleOnPause();
+        updateRealtimeServiceForegroundState(false);
+    }
+
+    private void updateRealtimeServiceForegroundState(boolean inForeground) {
+        Context context = getContext();
+        if (context == null) return;
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        boolean enabled = prefs.getBoolean(KEY_ENABLED, false);
+        boolean realtime = prefs.getBoolean(KEY_REALTIME_ENABLED, true);
+        String token = prefs.getString(KEY_AUTH_TOKEN, "");
+        if (!enabled || !realtime || token.isEmpty()) return;
+        startRealtimeService(context, inForeground);
+    }
+
+    public static void startRealtimeService(Context context, boolean inForeground) {
+        if (context == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ActivityCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                return;
+            }
+        }
+        try {
+            Intent svc = new Intent(context, JoisRealtimeService.class);
+            svc.putExtra("app_in_foreground", inForeground);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(svc);
+            } else {
+                context.startService(svc);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    public static void stopRealtimeService(Context context) {
+        if (context == null) return;
+        try {
+            context.stopService(new Intent(context, JoisRealtimeService.class));
+        } catch (Exception ignored) {}
     }
 
     @Override
@@ -198,6 +247,7 @@ public class JoisAlertsPlugin extends Plugin {
         }
 
         boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        boolean realtimeService = Boolean.TRUE.equals(call.getBoolean("realtimeService", true));
         String apiBaseUrl = call.getString("apiBaseUrl", "");
         String authToken = call.getString("authToken", "");
         String userId = call.getString("userId", "");
@@ -208,6 +258,7 @@ public class JoisAlertsPlugin extends Plugin {
 
         if (!enabled || authToken == null || authToken.isEmpty() || apiBaseUrl == null || apiBaseUrl.isEmpty()) {
             editor.putBoolean(KEY_ENABLED, false)
+                .putBoolean(KEY_REALTIME_ENABLED, false)
                 .remove(KEY_AUTH_TOKEN)
                 .remove(KEY_USER_ID)
                 .remove(KEY_USER_ROLE)
@@ -215,6 +266,7 @@ public class JoisAlertsPlugin extends Plugin {
                 .putBoolean(KEY_SEEDED, false)
                 .apply();
             cancelBackgroundJob(context);
+            stopRealtimeService(context);
             call.resolve();
             return;
         }
@@ -225,6 +277,7 @@ public class JoisAlertsPlugin extends Plugin {
         }
 
         editor.putBoolean(KEY_ENABLED, true)
+            .putBoolean(KEY_REALTIME_ENABLED, realtimeService)
             .putString(KEY_API_BASE_URL, apiBaseUrl.replaceAll("/+$", ""))
             .putString(KEY_AUTH_TOKEN, authToken)
             .putString(KEY_USER_ID, userId)
@@ -232,6 +285,11 @@ public class JoisAlertsPlugin extends Plugin {
             .apply();
 
         scheduleBackgroundJob(context);
+        if (realtimeService) {
+            startRealtimeService(context, true);
+        } else {
+            stopRealtimeService(context);
+        }
         call.resolve();
     }
 

@@ -1,6 +1,6 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { View } from '../types';
-import { getAuthToken } from './persistence';
+import { authFetch, getAuthToken } from './persistence';
 
 export type AlertPermissionState = 'granted' | 'denied' | 'prompt' | 'unsupported';
 
@@ -51,6 +51,7 @@ interface JoisAlertsPluginInterface {
   }): Promise<{ shown: boolean }>;
   configureBackgroundSync(options: {
     enabled: boolean;
+    realtimeService?: boolean;
     apiBaseUrl?: string;
     authToken?: string;
     userId?: string;
@@ -68,6 +69,7 @@ const JoisAlerts = registerPlugin<JoisAlertsPluginInterface>('JoisAlerts');
 
 const SEEN_STORAGE_PREFIX = 'JOIS_SEEN_ALERTS_V1_';
 const ALERTS_ENABLED_KEY = 'JOIS_ALERTS_ENABLED_V1';
+const REALTIME_BG_KEY = 'JOIS_REALTIME_BG_V1';
 const MAX_SEEN_CACHE = 250;
 
 let memorySeenSet = new Set<string>();
@@ -79,6 +81,94 @@ export function isNativeAndroid(): boolean {
   } catch {
     return false;
   }
+}
+
+export function isWebPushSupported(): boolean {
+  if (isNativeAndroid()) return false;
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+}
+
+function urlBase64ToUint8Array(base64String: string): Uint8Array {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
+export async function ensureWebPushSubscription(): Promise<boolean> {
+  if (!isWebPushSupported() || !isAlertsEnabled()) return false;
+  if (!getAuthToken()) return false;
+  if (Notification.permission !== 'granted') return false;
+
+  try {
+    const registration = await navigator.serviceWorker.ready;
+    if (!registration?.pushManager) return false;
+
+    const keyRes = await authFetch('/api/push/vapid-public-key');
+    if (!keyRes.ok) return false;
+    const keyData = await keyRes.json().catch(() => null);
+    const publicKey = keyData?.publicKey;
+    if (!publicKey || typeof publicKey !== 'string') return false;
+
+    let subscription = await registration.pushManager.getSubscription();
+    if (!subscription) {
+      subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(publicKey) as unknown as BufferSource
+      });
+    }
+
+    const subJson = subscription.toJSON();
+    if (!subJson?.endpoint || !subJson?.keys?.p256dh || !subJson?.keys?.auth) {
+      return false;
+    }
+
+    const saveRes = await authFetch('/api/push/subscribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        subscription: subJson,
+        userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : ''
+      })
+    });
+    return saveRes.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function unsubscribeWebPush(): Promise<void> {
+  if (!isWebPushSupported()) return;
+  try {
+    const registration = await navigator.serviceWorker.getRegistration();
+    const subscription = await registration?.pushManager?.getSubscription();
+    if (!subscription) return;
+    if (getAuthToken()) {
+      await authFetch('/api/push/unsubscribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ endpoint: subscription.endpoint })
+      }).catch(() => {});
+    }
+    await subscription.unsubscribe().catch(() => {});
+  } catch {}
+}
+
+export async function markServerNotificationsRead(fingerprints: string[]): Promise<void> {
+  const valid = fingerprints.filter((f): f is string => typeof f === 'string' && f.length > 0);
+  if (valid.length === 0 || !getAuthToken()) return;
+  try {
+    await authFetch('/api/notifications/read', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fingerprints: valid })
+    });
+  } catch {}
 }
 
 export function isAlertsEnabled(): boolean {
@@ -93,6 +183,50 @@ export function isAlertsEnabled(): boolean {
 export function setAlertsEnabled(enabled: boolean): void {
   try {
     localStorage.setItem(ALERTS_ENABLED_KEY, enabled ? 'true' : 'false');
+  } catch {}
+}
+
+export function isRealtimeBackgroundEnabled(): boolean {
+  try {
+    const val = localStorage.getItem(REALTIME_BG_KEY);
+    return val !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+export function setRealtimeBackgroundEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(REALTIME_BG_KEY, enabled ? 'true' : 'false');
+  } catch {}
+}
+
+let sharedAudioCtx: AudioContext | null = null;
+export function playAlertChime(): void {
+  if (!isAlertsEnabled() || typeof window === 'undefined') return;
+  try {
+    const Ctx = (window as any).AudioContext || (window as any).webkitAudioContext;
+    if (!Ctx) return;
+    if (!sharedAudioCtx) sharedAudioCtx = new Ctx();
+    if (sharedAudioCtx.state === 'suspended') {
+      sharedAudioCtx.resume().catch(() => {});
+    }
+    const now = sharedAudioCtx.currentTime;
+    const notes = [880, 1174.66];
+    notes.forEach((freq, idx) => {
+      if (!sharedAudioCtx) return;
+      const osc = sharedAudioCtx.createOscillator();
+      const gain = sharedAudioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.09);
+      gain.gain.setValueAtTime(0.001, now + idx * 0.09);
+      gain.gain.exponentialRampToValueAtTime(0.07, now + idx * 0.09 + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.09 + 0.16);
+      osc.connect(gain);
+      gain.connect(sharedAudioCtx.destination);
+      osc.start(now + idx * 0.09);
+      osc.stop(now + idx * 0.09 + 0.17);
+    });
   } catch {}
 }
 
@@ -182,11 +316,18 @@ export async function requestAlertPermission(): Promise<AlertPermissionState> {
     }
   }
   if (typeof Notification === 'undefined') return 'unsupported';
-  if (Notification.permission === 'granted') return 'granted';
+  if (Notification.permission === 'granted') {
+    await ensureWebPushSubscription().catch(() => false);
+    return 'granted';
+  }
   if (Notification.permission === 'denied') return 'denied';
   try {
     const perm = await Notification.requestPermission();
-    return perm === 'granted' ? 'granted' : 'denied';
+    if (perm === 'granted') {
+      await ensureWebPushSubscription().catch(() => false);
+      return 'granted';
+    }
+    return 'denied';
   } catch {
     return 'denied';
   }
@@ -237,9 +378,34 @@ export async function triggerDeviceAlert(alert: AlertPayload, options?: { force?
     Notification.permission === 'granted'
   ) {
     try {
+      const reg = typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+        ? await navigator.serviceWorker.getRegistration().catch(() => undefined)
+        : undefined;
+      if (reg && typeof reg.showNotification === 'function') {
+        const params = new URLSearchParams({ view, category });
+        if (alert.senderId) params.set('senderId', alert.senderId);
+        if (alert.senderName) params.set('senderName', alert.senderName);
+        if (alert.senderRole) params.set('senderRole', alert.senderRole);
+        await reg.showNotification(title, {
+          body,
+          icon: '/icon-192.png',
+          badge: '/icon-192.png',
+          tag: key || `jois-${Date.now()}`,
+          data: {
+            url: `/?${params.toString()}`,
+            view,
+            category,
+            senderId: alert.senderId,
+            senderName: alert.senderName,
+            senderRole: alert.senderRole
+          }
+        });
+        return true;
+      }
       new Notification(title, {
         body,
-        icon: '/icon-192.png'
+        icon: '/icon-192.png',
+        tag: key || undefined
       });
       return true;
     } catch {
@@ -251,6 +417,20 @@ export async function triggerDeviceAlert(alert: AlertPayload, options?: { force?
 }
 
 export async function sendTestAlert(): Promise<boolean> {
+  if (isWebPushSupported() && Notification.permission === 'granted' && isAlertsEnabled()) {
+    const subscribed = await ensureWebPushSubscription().catch(() => false);
+    if (subscribed) {
+      try {
+        const res = await authFetch('/api/push/test', { method: 'POST' });
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          if (data && data.sent > 0) {
+            return true;
+          }
+        }
+      } catch {}
+    }
+  }
   return triggerDeviceAlert(
     {
       id: `test-${Date.now()}`,
@@ -275,6 +455,7 @@ export async function syncAndroidBackgroundSession(user: any, role: string): Pro
   try {
     await JoisAlerts.configureBackgroundSync({
       enabled: isAlertsEnabled(),
+      realtimeService: isRealtimeBackgroundEnabled(),
       apiBaseUrl,
       authToken: token,
       userId: String(user.id),

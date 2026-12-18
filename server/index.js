@@ -4,6 +4,8 @@ import dotenv from 'dotenv';
 import net from 'net';
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
+import * as webpush from 'web-push';
 import { fileURLToPath } from 'url';
 import pool, {
   initDb,
@@ -22,6 +24,7 @@ import {
   verifySessionToken,
   extractTokenFromRequest,
   getE2eeSchoolKey,
+  getDefaultAdminSeedConfig,
   findBootstrapAccount,
   isAllowedColumn,
   sanitizeUserRecord,
@@ -636,10 +639,140 @@ app.get('/api/health', async (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
-// Authentication Endpoints
+// Authentication Endpoints (MySQL-Backed Admin + Staff + Students)
 // ---------------------------------------------------------------------------
+const memoryAppMeta = new Map();
+let adminSeedCheckedForDb = false;
+
+async function getAppMetaFlag(key) {
+  if (memoryAppMeta.has(key)) return memoryAppMeta.get(key);
+  if (isDbConnected && pool) {
+    try {
+      const [rows] = await pool.query('SELECT `meta_value` FROM `app_meta` WHERE `meta_key` = ? LIMIT 1', [key]);
+      if (rows?.[0]?.meta_value !== undefined) {
+        memoryAppMeta.set(key, rows[0].meta_value);
+        return rows[0].meta_value;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+async function setAppMetaFlag(key, value) {
+  memoryAppMeta.set(key, String(value));
+  if (isDbConnected && pool) {
+    try {
+      await pool.query(
+        'INSERT INTO `app_meta` (`meta_key`, `meta_value`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `meta_value` = VALUES(`meta_value`)',
+        [key, String(value)]
+      );
+    } catch {}
+  }
+}
+
+async function ensureDefaultAdminInStaff() {
+  const seed = getDefaultAdminSeedConfig();
+  const memStaff = getMemoryStore('staff');
+
+  const applyRenameIfLegacy = (rec) => {
+    if (!rec) return false;
+    const nm = String(rec.name || '').trim();
+    const fn = String(rec.firstName || '').trim();
+    if (/^sathya/i.test(nm) || /^sathya/i.test(fn)) {
+      rec.name = 'Admin';
+      rec.firstName = 'Admin';
+      rec.lastName = '';
+      return true;
+    }
+    return false;
+  };
+
+  if (isDbConnected && pool) {
+    if (!adminSeedCheckedForDb) {
+      try {
+        await pool.query(
+          "UPDATE `staff` SET `name` = 'Admin', `first_name` = 'Admin', `last_name` = '' WHERE (`id` = ? OR REPLACE(`phone`, ' ', '') = ? OR `role` IN ('Admin', 'Principal')) AND (`name` LIKE 'Sathya%' OR `first_name` LIKE 'Sathya%')",
+          [seed.id, seed.phone]
+        );
+        const [rows] = await pool.query('SELECT * FROM `staff` WHERE `id` = ? LIMIT 1', [seed.id]);
+        if (!rows || rows.length === 0) {
+          const [phoneRows] = await pool.query(
+            "SELECT * FROM `staff` WHERE REPLACE(`phone`, ' ', '') = ? LIMIT 1",
+            [seed.phone]
+          );
+          if (phoneRows && phoneRows.length > 0) {
+            const existingByPhone = processRowForClient(phoneRows[0]);
+            if (applyRenameIfLegacy(existingByPhone)) {
+              await updateItemColumns('staff', existingByPhone.id, {
+                name: 'Admin',
+                firstName: 'Admin',
+                lastName: ''
+              });
+            }
+            const idx = memStaff.findIndex(s => s.id === existingByPhone.id);
+            if (idx === -1) memStaff.push(existingByPhone);
+            else memStaff[idx] = { ...memStaff[idx], ...existingByPhone };
+          } else {
+            const initialAdmin = {
+              id: seed.id,
+              firstName: seed.firstName,
+              lastName: seed.lastName,
+              name: seed.name,
+              phone: seed.phone,
+              role: seed.role,
+              status: seed.status,
+              password: hashPassword(seed.defaultPassword)
+            };
+            await insertOrUpdateItem('staff', initialAdmin);
+            const idx = memStaff.findIndex(s => s.id === seed.id);
+            if (idx === -1) memStaff.push(initialAdmin);
+          }
+        } else {
+          const existing = processRowForClient(rows[0]);
+          if (applyRenameIfLegacy(existing)) {
+            await updateItemColumns('staff', seed.id, {
+              name: 'Admin',
+              firstName: 'Admin',
+              lastName: ''
+            });
+          }
+          if (!existing.password) {
+            const hashed = hashPassword(seed.defaultPassword);
+            existing.password = hashed;
+            await updateItemColumns('staff', seed.id, { password: hashed });
+          }
+          const idx = memStaff.findIndex(s => s.id === seed.id);
+          if (idx === -1) memStaff.push(existing);
+          else memStaff[idx] = { ...memStaff[idx], ...existing };
+        }
+        adminSeedCheckedForDb = true;
+      } catch (err) {
+        console.warn('⚠️ [Auth] Could not sync Admin account in MySQL:', err.message);
+      }
+    }
+    return;
+  }
+
+  const memIdx = memStaff.findIndex(s => s && s.id === seed.id);
+  if (memIdx === -1) {
+    memStaff.push({
+      id: seed.id,
+      firstName: seed.firstName,
+      lastName: seed.lastName,
+      name: seed.name,
+      phone: seed.phone,
+      role: seed.role,
+      status: seed.status,
+      password: hashPassword(seed.defaultPassword)
+    });
+  } else {
+    applyRenameIfLegacy(memStaff[memIdx]);
+  }
+}
+
 app.post('/api/auth/login', loginLimiter, async (req, res) => {
   await ensureDb();
+  await ensureDefaultAdminInStaff();
   const { phone, password } = req.body || {};
   if (!phone || !password || typeof phone !== 'string' || typeof password !== 'string') {
     return res.status(400).json({ error: 'Phone number and password are required' });
@@ -647,36 +780,38 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
 
   const cleanPhone = phone.replace(/\s+/g, '');
 
-  // 1. Check server-side bootstrap accounts
-  const bootstrapMatch = findBootstrapAccount(cleanPhone, password);
-  if (bootstrapMatch) {
-    const { user, role } = bootstrapMatch;
-    const token = createSessionToken({
-      id: user.id,
-      parentId: user.parentId,
-      role,
-      phone: cleanPhone,
-      classAssigned: user.classAssigned,
-      program: user.program
-    });
-    setSessionCookie(res, req, token);
-    return res.json({
-      token,
-      user,
-      role,
-      e2eeKey: getE2eeSchoolKey()
-    });
-  }
-
-  // 2. Check Staff & Students in DB / memory
+  // 1. Check Staff & Students in MySQL / memory first (supports updated MySQL Admin & user passwords)
   const [staffRows, studentRows] = await Promise.all([
     fetchCollectionRaw('staff'),
     fetchCollectionRaw('students')
   ]);
 
-  const staffMember = staffRows.find(
-    s => s && s.phone && s.phone.replace(/\s+/g, '') === cleanPhone && verifyPassword(password, s.password)
+  const matchedStaffList = staffRows.filter(
+    s => s && s.phone && s.phone.replace(/\s+/g, '') === cleanPhone
   );
+  let staffMember = matchedStaffList.find(s => verifyPassword(password, s.password));
+
+  if (!staffMember) {
+    const adminRow = matchedStaffList.find(s => s.id === 'ADM-001');
+    if (adminRow) {
+      const customized = (await getAppMetaFlag('admin_password_customized')) === 'true';
+      if (!customized) {
+        const legacyMatch = findBootstrapAccount(cleanPhone, password);
+        if (legacyMatch && legacyMatch.user?.id === 'ADM-001') {
+          const upgradedHash = hashPassword(password);
+          adminRow.password = upgradedHash;
+          const memStaff = getMemoryStore('staff');
+          const mIdx = memStaff.findIndex(s => s.id === 'ADM-001');
+          if (mIdx !== -1) memStaff[mIdx].password = upgradedHash;
+          if (isDbConnected && pool) {
+            updateItemColumns('staff', 'ADM-001', { password: upgradedHash }).catch(() => {});
+          }
+          staffMember = adminRow;
+        }
+      }
+    }
+  }
+
   if (staffMember) {
     // Transparently upgrade legacy plaintext password to scrypt hash
     if (staffMember.password && !staffMember.password.startsWith('scrypt$')) {
@@ -688,11 +823,21 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
     let assignedRole = 'Teacher';
     if (staffMember.role === 'Admin' || staffMember.role === 'Principal') {
       assignedRole = 'Admin';
+    } else if (staffMember.role === 'Founder') {
+      assignedRole = 'Founder';
     } else if (staffMember.role === 'Driver') {
       assignedRole = 'Bus Manager';
     }
 
     const safeUser = sanitizeUserRecord(staffMember, 'staff', assignedRole, staffMember);
+    if (assignedRole === 'Admin' && (/^sathya/i.test(String(safeUser.name || '')) || /^sathya/i.test(String(safeUser.firstName || '')))) {
+      safeUser.name = 'Admin';
+      safeUser.firstName = 'Admin';
+      safeUser.lastName = '';
+      if (isDbConnected && pool) {
+        updateItemColumns('staff', staffMember.id, { name: 'Admin', firstName: 'Admin', lastName: '' }).catch(() => {});
+      }
+    }
     const token = createSessionToken({
       id: staffMember.id,
       role: assignedRole,
@@ -735,6 +880,27 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
     });
   }
 
+  // 2. Fallback to server-side bootstrap accounts (Founder / Demo accounts if not yet stored in DB)
+  const bootstrapMatch = findBootstrapAccount(cleanPhone, password);
+  if (bootstrapMatch && (bootstrapMatch.user?.id !== 'ADM-001' || matchedStaffList.length === 0)) {
+    const { user, role } = bootstrapMatch;
+    const token = createSessionToken({
+      id: user.id,
+      parentId: user.parentId,
+      role,
+      phone: cleanPhone,
+      classAssigned: user.classAssigned,
+      program: user.program
+    });
+    setSessionCookie(res, req, token);
+    return res.json({
+      token,
+      user,
+      role,
+      e2eeKey: getE2eeSchoolKey()
+    });
+  }
+
   return res.status(401).json({ error: 'Invalid phone number or password. Please try again.' });
 });
 
@@ -744,6 +910,33 @@ app.post('/api/auth/logout', (req, res) => {
 });
 
 app.get('/api/auth/me', requireAuth, async (req, res) => {
+  await ensureDb();
+  await ensureDefaultAdminInStaff();
+  const collection = req.user.role === 'Parent' ? 'students' : 'staff';
+  let liveProfile = {};
+  try {
+    const rows = await fetchCollectionRaw(collection);
+    const match = rows.find(r => r && r.id === req.user.id);
+    if (match) {
+      const safe = sanitizeUserRecord(match, collection, req.user.role, match);
+      liveProfile = {
+        name: safe.name,
+        firstName: safe.firstName,
+        lastName: safe.lastName,
+        image: safe.image,
+        signature: safe.signature
+      };
+    }
+  } catch {}
+  if (
+    (req.user.id === 'ADM-001' && (!liveProfile.name || /^sathya/i.test(String(liveProfile.name)))) ||
+    (req.user.role === 'Admin' && /^sathya/i.test(String(liveProfile.name || '')))
+  ) {
+    liveProfile.name = 'Admin';
+    liveProfile.firstName = 'Admin';
+    liveProfile.lastName = '';
+  }
+
   res.json({
     user: {
       id: req.user.id,
@@ -751,7 +944,8 @@ app.get('/api/auth/me', requireAuth, async (req, res) => {
       role: req.user.role,
       phone: req.user.phone,
       classAssigned: req.user.classAssigned,
-      program: req.user.program
+      program: req.user.program,
+      ...liveProfile
     },
     role: req.user.role,
     e2eeKey: getE2eeSchoolKey()
@@ -760,6 +954,7 @@ app.get('/api/auth/me', requireAuth, async (req, res) => {
 
 app.post('/api/auth/change-password', requireAuth, async (req, res) => {
   await ensureDb();
+  await ensureDefaultAdminInStaff();
   const { currentPassword, newPassword } = req.body || {};
   if (!newPassword || typeof newPassword !== 'string' || newPassword.length < 8) {
     return res.status(400).json({ error: 'New password must be at least 8 characters long' });
@@ -768,27 +963,76 @@ app.post('/api/auth/change-password', requireAuth, async (req, res) => {
   const collection = req.user.role === 'Parent' ? 'students' : 'staff';
   const table = resolveSafeTable(collection);
   const rows = await fetchCollectionRaw(collection);
-  const target = rows.find(r => r.id === req.user.id);
+  let target = rows.find(r => r.id === req.user.id);
+  const cleanPhone = String(req.user.phone || '').replace(/\s+/g, '');
 
-  if (!target) {
-    return res.status(400).json({ error: 'Demo/bootstrap account passwords must be changed via server environment configuration.' });
-  }
-
-  if (target.password && currentPassword) {
-    if (!verifyPassword(currentPassword, target.password)) {
+  if (!target && collection === 'staff') {
+    if (!currentPassword) {
+      return res.status(400).json({ error: 'Current password is required' });
+    }
+    const bootstrapVerify = findBootstrapAccount(cleanPhone, currentPassword);
+    if (!bootstrapVerify || bootstrapVerify.user?.id !== req.user.id) {
       return res.status(403).json({ error: 'Current password is incorrect' });
     }
-  } else if (target.password && !currentPassword) {
-    return res.status(400).json({ error: 'Current password is required' });
+    const hashed = hashPassword(newPassword);
+    const newStaffRecord = {
+      id: req.user.id,
+      firstName: bootstrapVerify.user.firstName || bootstrapVerify.user.name || req.user.role,
+      lastName: bootstrapVerify.user.lastName || '',
+      name: bootstrapVerify.user.name || req.user.role,
+      phone: cleanPhone,
+      role: req.user.role,
+      status: 'Active',
+      password: hashed
+    };
+    const memStore = getMemoryStore('staff');
+    memStore.push(newStaffRecord);
+    if (isDbConnected && pool) {
+      await insertOrUpdateItem(table, newStaffRecord);
+    }
+    if (req.user.id === 'ADM-001') {
+      await setAppMetaFlag('admin_password_customized', 'true');
+    }
+    return res.json({ success: true });
+  }
+
+  if (!target) {
+    return res.status(404).json({ error: 'Account record not found' });
+  }
+
+  if (target.password) {
+    if (!currentPassword) {
+      return res.status(400).json({ error: 'Current password is required' });
+    }
+    let validCurrent = verifyPassword(currentPassword, target.password);
+    if (!validCurrent && target.id === 'ADM-001') {
+      const customized = (await getAppMetaFlag('admin_password_customized')) === 'true';
+      if (!customized) {
+        const legacyMatch = findBootstrapAccount(cleanPhone, currentPassword);
+        if (legacyMatch && legacyMatch.user?.id === 'ADM-001') {
+          validCurrent = true;
+        }
+      }
+    }
+    if (!validCurrent) {
+      return res.status(403).json({ error: 'Current password is incorrect' });
+    }
   }
 
   const hashed = hashPassword(newPassword);
   const memStore = getMemoryStore(collection);
   const idx = memStore.findIndex(i => i.id === req.user.id);
-  if (idx !== -1) memStore[idx].password = hashed;
+  if (idx !== -1) {
+    memStore[idx].password = hashed;
+  } else {
+    memStore.push({ ...target, password: hashed });
+  }
 
   if (isDbConnected && pool) {
-    await updateItemColumns(table, req.user.id, { password: hashed });
+    await insertOrUpdateItem(table, { ...target, password: hashed });
+  }
+  if (req.user.id === 'ADM-001') {
+    await setAppMetaFlag('admin_password_customized', 'true');
   }
   res.json({ success: true });
 });
@@ -799,6 +1043,229 @@ app.post('/api/auth/change-password', requireAuth, async (req, res) => {
 const sseClients = new Set();
 const recentNotificationLog = [];
 const MAX_RECENT_NOTIFICATIONS = 200;
+const memoryPushSubscriptions = new Map(); // endpointHash -> subscription record
+const memoryNotificationReads = new Map(); // userId -> Set<fingerprint>
+let cachedVapidConfig = null;
+let vapidInitPromise = null;
+
+function hashPushEndpoint(endpoint) {
+  return crypto.createHash('sha256').update(String(endpoint || '')).digest('hex');
+}
+
+async function ensureVapidConfig() {
+  if (cachedVapidConfig) return cachedVapidConfig;
+  if (vapidInitPromise) return vapidInitPromise;
+
+  vapidInitPromise = (async () => {
+    await ensureDb();
+    const envPublic = (process.env.VAPID_PUBLIC_KEY || '').trim();
+    const envPrivate = (process.env.VAPID_PRIVATE_KEY || '').trim();
+    const envSubject = (process.env.VAPID_SUBJECT || 'mailto:admin@joischools.com').trim();
+
+    if (envPublic && envPrivate) {
+      webpush.setVapidDetails(envSubject, envPublic, envPrivate);
+      cachedVapidConfig = { publicKey: envPublic, privateKey: envPrivate, subject: envSubject };
+      return cachedVapidConfig;
+    }
+
+    if (isDbConnected && pool) {
+      try {
+        const [rows] = await pool.query(
+          'SELECT `public_key`, `private_key`, `subject` FROM `push_config` WHERE `id` = ? LIMIT 1',
+          ['default']
+        );
+        if (rows?.[0]?.public_key && rows?.[0]?.private_key) {
+          const subject = rows[0].subject || envSubject;
+          webpush.setVapidDetails(subject, rows[0].public_key, rows[0].private_key);
+          cachedVapidConfig = {
+            publicKey: rows[0].public_key,
+            privateKey: rows[0].private_key,
+            subject
+          };
+          return cachedVapidConfig;
+        }
+      } catch {}
+    }
+
+    const generated = webpush.generateVAPIDKeys();
+    webpush.setVapidDetails(envSubject, generated.publicKey, generated.privateKey);
+    cachedVapidConfig = {
+      publicKey: generated.publicKey,
+      privateKey: generated.privateKey,
+      subject: envSubject
+    };
+
+    if (isDbConnected && pool) {
+      try {
+        await pool.query(
+          'INSERT INTO `push_config` (`id`, `public_key`, `private_key`, `subject`) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE `public_key` = VALUES(`public_key`), `private_key` = VALUES(`private_key`), `subject` = VALUES(`subject`)',
+          ['default', generated.publicKey, generated.privateKey, envSubject]
+        );
+      } catch {}
+    }
+    return cachedVapidConfig;
+  })().finally(() => {
+    vapidInitPromise = null;
+  });
+
+  return vapidInitPromise;
+}
+
+async function listPushSubscriptions() {
+  if (isDbConnected && pool) {
+    try {
+      const [rows] = await pool.query('SELECT * FROM `push_subscriptions`');
+      const list = rows.map(r => ({
+        id: r.id,
+        endpoint: r.endpoint,
+        endpointHash: r.endpoint_hash,
+        userId: r.user_id,
+        parentId: r.parent_id,
+        role: r.role,
+        phone: r.phone,
+        classAssigned: r.class_assigned,
+        program: r.program,
+        keys: { p256dh: r.p256dh, auth: r.auth },
+        userAgent: r.user_agent
+      }));
+      for (const item of list) {
+        memoryPushSubscriptions.set(item.endpointHash, item);
+      }
+      return list;
+    } catch {}
+  }
+  return Array.from(memoryPushSubscriptions.values());
+}
+
+async function deletePushSubscriptionByHash(endpointHash) {
+  memoryPushSubscriptions.delete(endpointHash);
+  if (isDbConnected && pool) {
+    try {
+      await pool.query('DELETE FROM `push_subscriptions` WHERE `endpoint_hash` = ?', [endpointHash]);
+    } catch {}
+  }
+}
+
+function buildPushClickUrl(event) {
+  const params = new URLSearchParams();
+  if (event.view) params.set('view', String(event.view));
+  if (event.category) params.set('category', String(event.category));
+  if (event.senderId) params.set('senderId', String(event.senderId));
+  if (event.senderName) params.set('senderName', String(event.senderName));
+  if (event.senderRole) params.set('senderRole', String(event.senderRole));
+  const qs = params.toString();
+  return qs ? `/?${qs}` : '/';
+}
+
+async function sendWebPushForEvent(event) {
+  if (!event || event.type !== 'notification') return { sent: 0, failed: 0, total: 0 };
+  const subs = await listPushSubscriptions();
+  if (subs.length === 0) return { sent: 0, failed: 0, total: 0 };
+
+  const vapid = await ensureVapidConfig().catch(() => null);
+  if (!vapid) return { sent: 0, failed: 0, total: 0 };
+
+  const title = event.category === 'chat' && !String(event.title || '').startsWith('Message from ')
+    ? `Message from ${event.title || 'JOIS User'}`
+    : (event.title || 'JOIS LMS Update');
+  const body = event.subtitle || 'Tap to view details in JOIS LMS';
+  const payloadStr = JSON.stringify({
+    title,
+    body,
+    icon: '/icon-192.png',
+    badge: '/icon-192.png',
+    tag: event.fingerprint || event.id || `jois-${Date.now()}`,
+    url: buildPushClickUrl(event),
+    category: event.category || 'announcement',
+    view: event.view || 'Home',
+    senderId: event.senderId || null,
+    senderName: event.senderName || null,
+    senderRole: event.senderRole || null,
+    fingerprint: event.fingerprint || event.id || null
+  });
+
+  const targets = [];
+  for (const sub of subs) {
+    const subUser = {
+      id: sub.userId,
+      parentId: sub.parentId,
+      role: sub.role,
+      phone: sub.phone,
+      classAssigned: sub.classAssigned,
+      program: sub.program
+    };
+    if (await shouldReceiveNotification(subUser, event)) {
+      targets.push(sub);
+    }
+  }
+
+  let sent = 0;
+  let failed = 0;
+  await Promise.allSettled(
+    targets.map(async (sub) => {
+      try {
+        await webpush.sendNotification(
+          { endpoint: sub.endpoint, keys: sub.keys },
+          payloadStr,
+          { TTL: 86400, timeout: 5000 }
+        );
+        sent += 1;
+      } catch (err) {
+        failed += 1;
+        const status = err?.statusCode;
+        if (status === 404 || status === 410) {
+          await deletePushSubscriptionByHash(sub.endpointHash);
+        }
+      }
+    })
+  );
+
+  return { sent, failed, total: targets.length };
+}
+
+async function getReadFingerprintsForUser(userId) {
+  if (!userId) return new Set();
+  const memSet = memoryNotificationReads.get(userId) || new Set();
+  if (isDbConnected && pool) {
+    try {
+      const [rows] = await pool.query(
+        'SELECT `fingerprint` FROM `notification_reads` WHERE `user_id` = ? ORDER BY `read_at` DESC LIMIT 500',
+        [String(userId)]
+      );
+      const merged = new Set(memSet);
+      for (const row of rows) {
+        if (row.fingerprint) merged.add(row.fingerprint);
+      }
+      memoryNotificationReads.set(userId, merged);
+      return merged;
+    } catch {}
+  }
+  return memSet;
+}
+
+async function markFingerprintsReadForUser(userId, fingerprints) {
+  if (!userId || !Array.isArray(fingerprints) || fingerprints.length === 0) return;
+  const clean = fingerprints.filter(fp => typeof fp === 'string' && fp.trim().length > 0).slice(0, 100);
+  if (clean.length === 0) return;
+
+  if (!memoryNotificationReads.has(userId)) {
+    memoryNotificationReads.set(userId, new Set());
+  }
+  const memSet = memoryNotificationReads.get(userId);
+  for (const fp of clean) memSet.add(fp);
+
+  if (isDbConnected && pool) {
+    for (const fp of clean) {
+      const rowId = crypto.createHash('sha256').update(`${userId}::${fp}`).digest('hex').slice(0, 48);
+      try {
+        await pool.query(
+          'INSERT IGNORE INTO `notification_reads` (`id`, `user_id`, `fingerprint`) VALUES (?, ?, ?)',
+          [rowId, String(userId), fp]
+        );
+      } catch {}
+    }
+  }
+}
 
 function writeSseEvent(res, eventName, data) {
   try {
@@ -881,15 +1348,31 @@ async function emitRealtimeNotification(payload) {
     if (recentNotificationLog.length > MAX_RECENT_NOTIFICATIONS) {
       recentNotificationLog.length = MAX_RECENT_NOTIFICATIONS;
     }
+
+    if (isDbConnected && pool) {
+      (async () => {
+        try {
+          await pool.query(
+            'INSERT INTO `notification_events` (`id`, `fingerprint`, `payload`) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE `payload` = VALUES(`payload`)',
+            [event.id, event.fingerprint, JSON.stringify(event)]
+          );
+        } catch {}
+      })();
+    }
   }
 
-  if (sseClients.size === 0) return;
-  for (const client of Array.from(sseClients)) {
-    try {
-      if (await shouldReceiveNotification(client.user, event)) {
-        writeSseEvent(client.res, event.type || 'notification', event);
-      }
-    } catch {}
+  if (sseClients.size > 0) {
+    for (const client of Array.from(sseClients)) {
+      try {
+        if (await shouldReceiveNotification(client.user, event)) {
+          writeSseEvent(client.res, event.type || 'notification', event);
+        }
+      } catch {}
+    }
+  }
+
+  if (event.type === 'notification') {
+    await sendWebPushForEvent(event).catch(() => {});
   }
 }
 
@@ -1112,53 +1595,196 @@ app.get('/api/notifications/feed', requireAuth, async (req, res) => {
     }
   };
 
+  if (isDbConnected && pool) {
+    try {
+      const [eventRows] = await pool.query(
+        'SELECT `payload`, `created_at` FROM `notification_events` ORDER BY `created_at` DESC LIMIT 60'
+      );
+      for (const row of eventRows) {
+        let evt = row.payload;
+        if (typeof evt === 'string') {
+          try { evt = JSON.parse(evt); } catch { evt = null; }
+        }
+        if (evt) {
+          if (!evt.timestamp && row.created_at) {
+            evt.timestamp = new Date(row.created_at).toISOString();
+          }
+          await pushIfAllowed(evt);
+        }
+        if (candidates.length >= limit) break;
+      }
+    } catch {}
+  }
+
   for (const evt of recentNotificationLog) {
     await pushIfAllowed(evt);
     if (candidates.length >= limit) break;
   }
 
-  const collectionsToScan = [
-    { name: 'chats', method: 'POST', tail: 15 },
-    { name: 'announcements', method: 'POST', tail: 8 },
-    { name: 'notices', method: 'POST', tail: 8 },
-    { name: 'leaveRequests', method: 'PUT', tail: 10 },
-    { name: 'homework', method: 'POST', tail: 8 },
-    { name: 'timetable', method: 'POST', tail: 8 },
-    { name: 'results', method: 'POST', tail: 8 },
-    { name: 'certificates', method: 'PUT', tail: 8 },
-    { name: 'invoices', method: 'PUT', tail: 8 },
-    { name: 'attendanceLogs', method: 'POST', tail: 10 },
-    { name: 'buses', method: 'PUT', tail: 6 }
-  ];
+  const readSet = await getReadFingerprintsForUser(req.user.id);
+  candidates.sort((a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime());
+  const enriched = candidates.slice(0, limit).map(evt => ({
+    ...evt,
+    read: readSet.has(evt.fingerprint || evt.id)
+  }));
+  res.json({
+    items: enriched,
+    mode: process.env.VERCEL ? 'serverless' : 'realtime',
+    serverTime: new Date().toISOString()
+  });
+});
 
-  const userIds = getUserIdentifiers(req.user);
+app.post('/api/notifications/read', requireAuth, async (req, res) => {
+  await ensureDb();
+  const { fingerprints } = req.body || {};
+  if (!Array.isArray(fingerprints)) {
+    return res.status(400).json({ error: 'fingerprints array is required' });
+  }
+  await markFingerprintsReadForUser(req.user.id, fingerprints);
+  res.json({ success: true });
+});
 
-  await Promise.all(collectionsToScan.map(async ({ name, method, tail }) => {
+app.get('/api/push/vapid-public-key', requireAuth, async (req, res) => {
+  try {
+    const cfg = await ensureVapidConfig();
+    res.json({ publicKey: cfg.publicKey, enabled: true });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to initialize Web Push keys' });
+  }
+});
+
+app.post('/api/push/subscribe', requireAuth, async (req, res) => {
+  await ensureDb();
+  const { subscription, userAgent } = req.body || {};
+  const endpoint = subscription?.endpoint;
+  const p256dh = subscription?.keys?.p256dh;
+  const auth = subscription?.keys?.auth;
+
+  if (
+    typeof endpoint !== 'string' ||
+    !endpoint.startsWith('https://') ||
+    typeof p256dh !== 'string' ||
+    !p256dh ||
+    typeof auth !== 'string' ||
+    !auth
+  ) {
+    return res.status(400).json({ error: 'Invalid push subscription payload' });
+  }
+
+  const endpointHash = hashPushEndpoint(endpoint);
+  const subId = endpointHash.slice(0, 48);
+  const record = {
+    id: subId,
+    endpoint,
+    endpointHash,
+    userId: String(req.user.id),
+    parentId: req.user.parentId ? String(req.user.parentId) : null,
+    role: String(req.user.role || ''),
+    phone: req.user.phone ? String(req.user.phone) : null,
+    classAssigned: req.user.classAssigned ? String(req.user.classAssigned) : null,
+    program: req.user.program ? String(req.user.program) : null,
+    keys: { p256dh, auth },
+    userAgent: typeof userAgent === 'string' ? userAgent.slice(0, 240) : null
+  };
+
+  memoryPushSubscriptions.set(endpointHash, record);
+
+  if (isDbConnected && pool) {
     try {
-      const rows = await fetchCollectionRaw(name);
-      const scoped = await filterCollectionForUser(name, rows, req.user);
-      const recentRows = scoped.slice(-tail).reverse();
-      for (const row of recentRows) {
-        if (name === 'chats') {
-          if (row.isRead || userIds.has(row.senderId)) continue;
-        }
-        const effectiveMethod = (name === 'leaveRequests' || name === 'certificates' || name === 'invoices')
-          ? (row.status === 'Pending' ? 'POST' : 'PUT')
-          : method;
-        const note = buildCollectionNotification(name, effectiveMethod, row, null);
-        if (note) {
-          await pushIfAllowed({
-            id: note.fingerprint,
-            timestamp: row.timestamp || row.updatedAt || row.createdAt || row.requestDate || row.date || new Date().toISOString(),
-            ...note
-          });
+      await pool.query(
+        'INSERT INTO `push_subscriptions` (`id`, `endpoint`, `endpoint_hash`, `user_id`, `parent_id`, `role`, `phone`, `class_assigned`, `program`, `p256dh`, `auth`, `user_agent`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE `user_id` = VALUES(`user_id`), `parent_id` = VALUES(`parent_id`), `role` = VALUES(`role`), `phone` = VALUES(`phone`), `class_assigned` = VALUES(`class_assigned`), `program` = VALUES(`program`), `p256dh` = VALUES(`p256dh`), `auth` = VALUES(`auth`), `user_agent` = VALUES(`user_agent`)',
+        [
+          record.id,
+          record.endpoint,
+          record.endpointHash,
+          record.userId,
+          record.parentId,
+          record.role,
+          record.phone,
+          record.classAssigned,
+          record.program,
+          p256dh,
+          auth,
+          record.userAgent
+        ]
+      );
+    } catch (err) {
+      console.warn('Error saving push subscription to DB:', err.message);
+    }
+  }
+
+  res.json({ success: true, id: subId });
+});
+
+app.post('/api/push/unsubscribe', requireAuth, async (req, res) => {
+  await ensureDb();
+  const { endpoint } = req.body || {};
+  if (typeof endpoint !== 'string' || !endpoint) {
+    return res.status(400).json({ error: 'Missing subscription endpoint' });
+  }
+  const endpointHash = hashPushEndpoint(endpoint);
+  const existing = memoryPushSubscriptions.get(endpointHash);
+  if (existing && existing.userId !== String(req.user.id)) {
+    return res.status(403).json({ error: 'Forbidden' });
+  }
+  if (isDbConnected && pool) {
+    try {
+      await pool.query(
+        'DELETE FROM `push_subscriptions` WHERE `endpoint_hash` = ? AND `user_id` = ?',
+        [endpointHash, String(req.user.id)]
+      );
+      memoryPushSubscriptions.delete(endpointHash);
+    } catch {}
+  } else {
+    memoryPushSubscriptions.delete(endpointHash);
+  }
+  res.json({ success: true });
+});
+
+app.post('/api/push/test', requireAuth, async (req, res) => {
+  await ensureDb();
+  const vapid = await ensureVapidConfig().catch(() => null);
+  if (!vapid) {
+    return res.status(500).json({ error: 'Web Push VAPID configuration unavailable' });
+  }
+  const allSubs = await listPushSubscriptions();
+  const userSubs = allSubs.filter(s => s.userId === String(req.user.id));
+  if (userSubs.length === 0) {
+    return res.json({ sent: 0, failed: 0, total: 0 });
+  }
+
+  const payloadStr = JSON.stringify({
+    title: 'JOIS Push Notifications Active',
+    body: 'You will receive real-time push alerts even when the app is closed.',
+    icon: '/icon-192.png',
+    badge: '/icon-192.png',
+    tag: `jois-test-${Date.now()}`,
+    url: '/?view=Home',
+    category: 'announcement',
+    view: 'Home'
+  });
+
+  let sent = 0;
+  let failed = 0;
+  await Promise.allSettled(
+    userSubs.map(async (sub) => {
+      try {
+        await webpush.sendNotification(
+          { endpoint: sub.endpoint, keys: sub.keys },
+          payloadStr,
+          { TTL: 300, timeout: 5000 }
+        );
+        sent += 1;
+      } catch (err) {
+        failed += 1;
+        if (err?.statusCode === 404 || err?.statusCode === 410) {
+          await deletePushSubscriptionByHash(sub.endpointHash);
         }
       }
-    } catch {}
-  }));
+    })
+  );
 
-  candidates.sort((a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime());
-  res.json({ items: candidates.slice(0, limit), serverTime: new Date().toISOString() });
+  res.json({ sent, failed, total: userSubs.length });
 });
 
 app.get('/api/notifications/stream', requireAuth, (req, res) => {
@@ -1172,7 +1798,36 @@ app.get('/api/notifications/stream', requireAuth, (req, res) => {
 
   const client = { res, user: req.user };
   sseClients.add(client);
-  writeSseEvent(res, 'connected', { ok: true, userId: req.user.id, role: req.user.role });
+  const mode = process.env.VERCEL ? 'serverless' : 'realtime';
+  writeSseEvent(res, 'connected', { ok: true, userId: req.user.id, role: req.user.role, mode });
+
+  let lastDbPollIso = new Date().toISOString();
+  const sentStreamFingerprints = new Set();
+
+  const dbStreamPoll = (process.env.VERCEL && isDbConnected && pool)
+    ? setInterval(async () => {
+        try {
+          const [rows] = await pool.query(
+            'SELECT `payload`, `created_at` FROM `notification_events` WHERE `created_at` >= ? ORDER BY `created_at` ASC LIMIT 25',
+            [lastDbPollIso.slice(0, 19).replace('T', ' ')]
+          );
+          for (const row of rows) {
+            let evt = row.payload;
+            if (typeof evt === 'string') {
+              try { evt = JSON.parse(evt); } catch { evt = null; }
+            }
+            if (!evt || !evt.fingerprint || sentStreamFingerprints.has(evt.fingerprint)) continue;
+            sentStreamFingerprints.add(evt.fingerprint);
+            if (await shouldReceiveNotification(req.user, evt)) {
+              writeSseEvent(res, evt.type || 'notification', evt);
+            }
+            if (row.created_at) {
+              lastDbPollIso = new Date(row.created_at).toISOString();
+            }
+          }
+        } catch {}
+      }, 2500)
+    : null;
 
   const heartbeat = setInterval(() => {
     try {
@@ -1182,6 +1837,7 @@ app.get('/api/notifications/stream', requireAuth, (req, res) => {
 
   req.on('close', () => {
     clearInterval(heartbeat);
+    if (dbStreamPoll) clearInterval(dbStreamPoll);
     sseClients.delete(client);
   });
 });
@@ -1616,14 +2272,14 @@ app.post('/api/:collection', requireAuth, async (req, res) => {
 
   if (!isDbConnected || !pool) {
     const note = buildCollectionNotification(collection, 'POST', itemToStore, req.user);
-    if (note) emitRealtimeNotification(note);
+    if (note) await emitRealtimeNotification(note);
     return res.json({ success: true, item: safeResponseItem, fallbackMode: true });
   }
 
   try {
     await insertOrUpdateItem(table, itemToStore);
     const note = buildCollectionNotification(collection, 'POST', itemToStore, req.user);
-    if (note) emitRealtimeNotification(note);
+    if (note) await emitRealtimeNotification(note);
     res.json({ success: true, item: safeResponseItem });
   } catch (error) {
     console.error(`Error inserting into ${table}:`, error.message);
@@ -1682,14 +2338,14 @@ app.put('/api/:collection/:id', requireAuth, async (req, res) => {
 
   if (!isDbConnected || !pool) {
     const note = buildCollectionNotification(collection, 'PUT', mergedForNote, req.user, changedKeys);
-    if (note) emitRealtimeNotification(note);
+    if (note) await emitRealtimeNotification(note);
     return res.json({ success: true, id, fallbackMode: true });
   }
 
   try {
     await updateItemColumns(table, id, cleanUpdates);
     const note = buildCollectionNotification(collection, 'PUT', mergedForNote, req.user, changedKeys);
-    if (note) emitRealtimeNotification(note);
+    if (note) await emitRealtimeNotification(note);
     res.json({ success: true, id });
   } catch (error) {
     console.error(`Error updating ${table}:`, error.message);
@@ -1708,6 +2364,9 @@ app.delete('/api/:collection/:id', requireAuth, async (req, res) => {
   const authz = await authorizeWrite(collection, 'DELETE', null, id, req.user);
   if (!authz.allowed) {
     return res.status(403).json({ error: authz.reason || 'Forbidden' });
+  }
+  if (collection === 'staff' && id === 'ADM-001') {
+    return res.status(403).json({ error: 'Primary Admin account cannot be deleted' });
   }
 
   const memStore = getMemoryStore(collection);
@@ -1738,9 +2397,11 @@ if (!process.env.VERCEL && fs.existsSync(distDir)) {
 }
 
 if (!process.env.VERCEL) {
-  ensureDb().catch(err => {
-    console.error('Failed to initialize MySQL DB:', err.message);
-  });
+  ensureDb()
+    .then(() => ensureDefaultAdminInStaff())
+    .catch(err => {
+      console.error('Failed to initialize MySQL DB:', err.message);
+    });
 
   if (!process.env.NO_LISTEN) {
     app.listen(PORT, () => {

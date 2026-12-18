@@ -14,7 +14,8 @@ import {
   Settings,
   CalendarDays,
   FileText,
-  X
+  X,
+  LogOut
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -23,9 +24,10 @@ interface SidebarProps {
   permissions: Record<UserRole, View[]>;
   onChangeView: (view: View) => void;
   onClose?: () => void;
+  onLogout?: () => void;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({ currentView, role, permissions, onChangeView, onClose }) => {
+export const Sidebar: React.FC<SidebarProps> = ({ currentView, role, permissions, onChangeView, onClose, onLogout }) => {
 
   const allMenuItems = [
     { view: View.DASHBOARD, label: 'Home', icon: LayoutDashboard },
@@ -108,7 +110,19 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentView, role, permissions
         })}
       </nav>
 
-      <div className="p-3 border-t border-slate-100">
+      <div className="p-3 border-t border-slate-100 space-y-2">
+        {onLogout && (
+          <button
+            type="button"
+            onClick={() => {
+              onClose?.();
+              onLogout();
+            }}
+            className="md:hidden w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-rose-50 text-rose-600 border border-rose-100 text-xs font-black uppercase tracking-wider hover:bg-rose-100 active:scale-95 transition-all"
+          >
+            <LogOut className="w-4 h-4" /> Logout
+          </button>
+        )}
         <div className="bg-slate-50/80 p-2.5 rounded-2xl border border-slate-100 text-center backdrop-blur-sm">
           <p className="text-[9px] text-slate-400 font-bold uppercase tracking-[0.2em]">JOIS LMS v2.6 • All Platforms</p>
         </div>

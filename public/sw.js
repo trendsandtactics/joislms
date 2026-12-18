@@ -104,6 +104,7 @@ self.addEventListener('push', (event) => {
     body: 'New update available from Junior Odyssey International School',
     icon: '/icon-192.png',
     badge: '/icon-192.png',
+    tag: 'jois-notification',
     url: '/'
   };
 
@@ -119,8 +120,18 @@ self.addEventListener('push', (event) => {
     body: data.body,
     icon: data.icon || '/icon-192.png',
     badge: data.badge || '/icon-192.png',
+    tag: data.tag || data.fingerprint || 'jois-notification',
+    renotify: true,
     vibrate: [100, 50, 100],
-    data: { url: data.url || '/' },
+    data: {
+      url: data.url || '/',
+      view: data.view || null,
+      category: data.category || null,
+      senderId: data.senderId || null,
+      senderName: data.senderName || null,
+      senderRole: data.senderRole || null,
+      fingerprint: data.fingerprint || null
+    },
     actions: [
       { action: 'open', title: 'Open JOIS' },
       { action: 'dismiss', title: 'Dismiss' }
@@ -128,7 +139,17 @@ self.addEventListener('push', (event) => {
   };
 
   event.waitUntil(
-    self.registration.showNotification(data.title, notificationOptions)
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      const hasFocusedClient = clientList.some((c) => c.focused && c.visibilityState === 'visible');
+      for (const client of clientList) {
+        client.postMessage({ type: 'PUSH_RECEIVED', payload: data });
+      }
+      const isTest = typeof data.tag === 'string' && data.tag.startsWith('jois-test-');
+      if (hasFocusedClient && !isTest) {
+        return undefined;
+      }
+      return self.registration.showNotification(data.title, notificationOptions);
+    })
   );
 });
 
@@ -136,7 +157,8 @@ self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   if (event.action === 'dismiss') return;
 
-  const rawUrl = (event.notification.data && event.notification.data.url) || '/';
+  const noteData = event.notification.data || {};
+  const rawUrl = noteData.url || '/';
   let targetUrl = '/';
   try {
     const parsed = new URL(rawUrl, self.location.origin);
@@ -151,7 +173,7 @@ self.addEventListener('notificationclick', (event) => {
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
       for (const client of clientList) {
         if ('focus' in client) {
-          client.navigate(targetUrl);
+          client.postMessage({ type: 'NOTIFICATION_CLICKED', payload: noteData });
           return client.focus();
         }
       }
