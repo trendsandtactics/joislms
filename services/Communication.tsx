@@ -26,6 +26,9 @@ export const Communication: React.FC<CommunicationProps> = ({ role, currentUser,
   const [unreadCount, setUnreadCount] = useState(0);
   const [classTeacherMap, setClassTeacherMap] = useState<Record<string, string>>({});
   const [contacts, setContacts] = useState<any[]>([]);
+  const [loadingAnnouncements, setLoadingAnnouncements] = useState(true);
+  const [loadingThreads, setLoadingThreads] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const currentUserId = role === UserRole.PARENT
     ? (currentUser?.parentId || currentUser?.id || `${role}-USER`)
@@ -34,134 +37,160 @@ export const Communication: React.FC<CommunicationProps> = ({ role, currentUser,
     ? (currentUser?.fatherName || currentUser?.motherName || (currentUser?.name ? `${currentUser.name}'s Parent` : 'Parent'))
     : (currentUser?.name || currentUser?.firstName || role);
 
-  const loadData = useCallback(async () => {
-    const allThreads = await schoolService.getAllThreads(currentUserId);
-    const myThreads = (allThreads || []).filter((t: any) => Array.isArray(t?.participants) && t.participants.includes(currentUserId));
-    const totalUnread = myThreads.reduce((sum: number, t: any) => sum + (t.unreadCount || 0), 0);
-    setUnreadCount(totalUnread);
-
-    if (role === UserRole.ADMIN || role === UserRole.FOUNDER) {
-      const staff = await schoolService.getAll('staff');
-      const map: Record<string, string> = {};
-      (staff || []).forEach((s: any) => {
-        const assignedClass = s.classAssigned || s.class_assigned;
-        if (s.role === 'Teacher' && assignedClass) {
-          map[assignedClass] = s.name;
-        }
-      });
-      setClassTeacherMap(map);
+  const loadData = useCallback(async (opts?: { silent?: boolean }) => {
+    const silent = Boolean(opts?.silent);
+    if (!silent) {
+      setLoadError(null);
+      if (activeTab === 'announcements') setLoadingAnnouncements(true);
+      else setLoadingThreads(true);
     }
 
-    if (activeTab === 'announcements') {
-      let userClassId: string | string[] | undefined;
+    try {
+      const allThreads = await schoolService.getAllThreads(currentUserId);
+      const myThreads = (allThreads || []).filter((t: any) => Array.isArray(t?.participants) && t.participants.includes(currentUserId));
+      const totalUnread = myThreads.reduce((sum: number, t: any) => sum + (t.unreadCount || 0), 0);
+      setUnreadCount(totalUnread);
 
-      if (role === UserRole.TEACHER) {
-        userClassId = currentUser?.classAssigned || currentUser?.class_assigned;
-      } else if (role === UserRole.PARENT) {
-        if (currentUser?.children && Array.isArray(currentUser.children)) {
-          userClassId = currentUser.children.map((c: any) => c.program || c.classId).filter(Boolean);
-        } else {
-          userClassId = currentUser?.program || currentUser?.classId;
+      if (activeTab === 'announcements') {
+        const [data, staffList, studentsList] = await Promise.all([
+          schoolService.getAnnouncements(role, undefined, currentUserId),
+          (role === UserRole.ADMIN || role === UserRole.FOUNDER) ? schoolService.getAll('staff').catch(() => []) : Promise.resolve([]),
+          role === UserRole.PARENT ? schoolService.getAll('students').catch(() => []) : Promise.resolve([])
+        ]);
+
+        if (role === UserRole.ADMIN || role === UserRole.FOUNDER) {
+          const map: Record<string, string> = {};
+          (staffList || []).forEach((s: any) => {
+            const assignedClass = s.classAssigned || s.class_assigned;
+            if (s.role === 'Teacher' && assignedClass) {
+              map[assignedClass] = s.name;
+            }
+          });
+          setClassTeacherMap(map);
         }
-      } else {
-        userClassId = currentUser?.program || currentUser?.classAssigned;
-      }
 
-      const data = await schoolService.getAnnouncements(role, userClassId, currentUserId);
-
-      const filteredData = data.filter((item: Announcement) => {
-        if (role === UserRole.ADMIN || role === UserRole.FOUNDER) return true;
-        if (!item.classId || item.classId === 'All') return true;
-        if (Array.isArray(userClassId)) return userClassId.includes(item.classId);
-        return item.classId === userClassId;
-      });
-
-      setAnnouncements(filteredData.sort((a, b) => {
-        if (a.isPinned && !b.isPinned) return -1;
-        if (!a.isPinned && b.isPinned) return 1;
-        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-      }));
-    } else {
-      setThreads(myThreads);
-
-      const [students, staff] = await Promise.all([
-        schoolService.getAll('students'),
-        schoolService.getAll('staff')
-      ]);
-
-      const map: Record<string, { name: string; role: string; image?: string }> = {};
-      const allowedContacts: any[] = [];
-
-      const addContact = (id: string, info: any) => {
-        if (id && id !== currentUserId && !allowedContacts.find(c => c.id === id)) {
-          allowedContacts.push({ id, ...info });
-        }
-      };
-
-      (staff || []).forEach((s: any) => {
-        map[s.id] = { name: s.name, role: s.role, image: s.image };
-      });
-
-      (students || []).forEach((s: any) => {
-        map[s.id] = { name: s.name, role: 'Student', image: s.image };
-        const pid = s.parentId || `PAR-${s.id}`;
-        const pName = s.fatherName || s.motherName || `${s.name}'s Parent`;
-        map[pid] = { name: pName, role: 'Parent', image: s.image };
-      });
-
-      // Add built-in school office contacts so Admin/Founder/Teachers/Parents can always reach each other
-      if (!map['ADM-001']) {
-        map['ADM-001'] = { name: 'School Office (Admin)', role: 'Admin' };
-      }
-      if (!map['FND-001']) {
-        map['FND-001'] = { name: 'School Founder', role: 'Founder' };
-      }
-
-      if (role === UserRole.ADMIN || role === UserRole.FOUNDER) {
-        addContact('ADM-001', map['ADM-001']);
-        addContact('FND-001', map['FND-001']);
-        (staff || []).forEach((s: any) => addContact(s.id, map[s.id]));
-        (students || []).forEach((s: any) => {
-          const pid = s.parentId || `PAR-${s.id}`;
-          addContact(pid, map[pid]);
-        });
-      } else if (role === UserRole.TEACHER) {
-        const teacherClass = currentUser?.classAssigned || currentUser?.class_assigned;
-        addContact('ADM-001', map['ADM-001']);
-        addContact('FND-001', map['FND-001']);
-        (staff || []).forEach((s: any) => {
-          if (s.role === 'Admin' || s.role === 'Principal' || s.role === 'Teacher') {
-            addContact(s.id, map[s.id]);
+        const classSet = new Set<string>();
+        if (role === UserRole.TEACHER) {
+          const cls = currentUser?.classAssigned || currentUser?.class_assigned;
+          if (cls) classSet.add(String(cls).trim().toLowerCase());
+        } else if (role === UserRole.PARENT) {
+          if (Array.isArray(currentUser?.children)) {
+            currentUser.children.forEach((c: any) => {
+              const p = c?.program || c?.classId;
+              if (p) classSet.add(String(p).trim().toLowerCase());
+            });
           }
+          (studentsList || []).forEach((s: any) => {
+            if (s?.program) classSet.add(String(s.program).trim().toLowerCase());
+          });
+          const fallbackProg = currentUser?.program || currentUser?.classId;
+          if (fallbackProg) classSet.add(String(fallbackProg).trim().toLowerCase());
+        }
+
+        const filteredData = (data || []).filter((item: Announcement) => {
+          if (role === UserRole.ADMIN || role === UserRole.FOUNDER) return true;
+          if (item.createdBy && item.createdBy === currentUserId) return true;
+          const target = item.classId ? String(item.classId).trim().toLowerCase() : '';
+          if (!target || target === 'all' || target === 'null') return true;
+          if (classSet.size === 0) return false;
+          return classSet.has(target);
         });
+
+        setAnnouncements(filteredData.sort((a, b) => {
+          if (a.isPinned && !b.isPinned) return -1;
+          if (!a.isPinned && b.isPinned) return 1;
+          return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+        }));
+      } else {
+        const [students, staff] = await Promise.all([
+          schoolService.getAll('students'),
+          schoolService.getAll('staff')
+        ]);
+
+        const map: Record<string, { name: string; role: string; image?: string }> = {};
+        const allowedContacts: any[] = [];
+
+        const addContact = (id: string, info: any) => {
+          if (id && id !== currentUserId && !allowedContacts.find(c => c.id === id)) {
+            allowedContacts.push({ id, ...info });
+          }
+        };
+
+        (staff || []).forEach((s: any) => {
+          map[s.id] = { name: s.name, role: s.role, image: s.image };
+        });
+
         (students || []).forEach((s: any) => {
-          if (!teacherClass || s.program === teacherClass) {
+          map[s.id] = { name: s.name, role: 'Student', image: s.image };
+          const pid = s.parentId || `PAR-${s.id}`;
+          const pName = s.fatherName || s.motherName || `${s.name}'s Parent`;
+          map[pid] = { name: pName, role: 'Parent', image: s.image };
+        });
+
+        if (!map['ADM-001']) {
+          map['ADM-001'] = { name: 'School Office (Admin)', role: 'Admin' };
+        }
+        if (!map['FND-001']) {
+          map['FND-001'] = { name: 'School Founder', role: 'Founder' };
+        }
+
+        if (role === UserRole.ADMIN || role === UserRole.FOUNDER) {
+          addContact('ADM-001', map['ADM-001']);
+          addContact('FND-001', map['FND-001']);
+          (staff || []).forEach((s: any) => addContact(s.id, map[s.id]));
+          (students || []).forEach((s: any) => {
             const pid = s.parentId || `PAR-${s.id}`;
             addContact(pid, map[pid]);
-          }
-        });
-      } else if (role === UserRole.PARENT) {
-        addContact('ADM-001', map['ADM-001']);
-        addContact('FND-001', map['FND-001']);
-        const parentPrograms = new Set<string>(
-          (students || []).map((s: any) => s.program).filter(Boolean)
-        );
-        if (currentUser?.program) parentPrograms.add(currentUser.program);
-
-        (staff || []).forEach((s: any) => {
-          if (s.role === 'Admin' || s.role === 'Principal') addContact(s.id, map[s.id]);
-          if (s.role === 'Teacher') {
-            const teacherProgram = s.classAssigned || s.class_assigned;
-            if (parentPrograms.size === 0 || !teacherProgram || parentPrograms.has(teacherProgram)) {
+          });
+        } else if (role === UserRole.TEACHER) {
+          const teacherClass = currentUser?.classAssigned || currentUser?.class_assigned;
+          addContact('ADM-001', map['ADM-001']);
+          addContact('FND-001', map['FND-001']);
+          (staff || []).forEach((s: any) => {
+            if (s.role === 'Admin' || s.role === 'Principal' || s.role === 'Teacher') {
               addContact(s.id, map[s.id]);
             }
-          }
-        });
-      }
+          });
+          (students || []).forEach((s: any) => {
+            if (!teacherClass || s.program === teacherClass) {
+              const pid = s.parentId || `PAR-${s.id}`;
+              addContact(pid, map[pid]);
+            }
+          });
+        } else if (role === UserRole.PARENT) {
+          addContact('ADM-001', map['ADM-001']);
+          addContact('FND-001', map['FND-001']);
+          const parentPrograms = new Set<string>(
+            (students || []).map((s: any) => s.program).filter(Boolean)
+          );
+          if (currentUser?.program) parentPrograms.add(currentUser.program);
 
-      map[currentUserId] = { name: currentUserName, role };
-      setUserMap(map);
-      setContacts(allowedContacts);
+          (staff || []).forEach((s: any) => {
+            if (s.role === 'Admin' || s.role === 'Principal') addContact(s.id, map[s.id]);
+            if (s.role === 'Teacher') {
+              const teacherProgram = s.classAssigned || s.class_assigned;
+              if (parentPrograms.size === 0 || !teacherProgram || parentPrograms.has(teacherProgram)) {
+                addContact(s.id, map[s.id]);
+              }
+            }
+          });
+        }
+
+        map[currentUserId] = { name: currentUserName, role };
+        // Update userMap & contacts BEFORE setting threads so names always render immediately
+        setUserMap(map);
+        setContacts(allowedContacts);
+        setThreads(myThreads);
+      }
+    } catch (err: any) {
+      if (!silent) {
+        setLoadError(err?.message || 'Unable to load messages right now. Please try again.');
+      }
+    } finally {
+      if (!silent) {
+        setLoadingAnnouncements(false);
+        setLoadingThreads(false);
+      }
     }
   }, [role, activeTab, currentUser, currentUserId, currentUserName]);
 
@@ -187,7 +216,7 @@ export const Communication: React.FC<CommunicationProps> = ({ role, currentUser,
       const detail = (e as CustomEvent)?.detail;
       const col = detail?.payload?.collection;
       if (col === 'chats' || col === 'announcements' || col === 'notices' || detail?.eventName === 'chat_read') {
-        loadData();
+        loadData({ silent: true });
       }
     };
     const handleLocalChatRead = (e: Event) => {
@@ -252,11 +281,13 @@ export const Communication: React.FC<CommunicationProps> = ({ role, currentUser,
         });
         showToast('Announcement posted successfully', 'success');
       }
-      loadData();
+      await loadData({ silent: true });
       setEditingAnnouncement(null);
-    } catch (error) {
+    } catch (error: any) {
       console.error('Failed to save announcement:', error);
-      showToast('Failed to save announcement', 'error');
+      const msg = error?.message || 'Failed to save announcement';
+      showToast('Failed to save announcement', 'error', msg);
+      throw new Error(msg);
     }
   };
 
@@ -286,22 +317,22 @@ export const Communication: React.FC<CommunicationProps> = ({ role, currentUser,
   const selectedThreadId = activeRecipient ? [currentUserId, activeRecipient.id].sort().join(':') : null;
 
   return (
-    <div className="h-full flex flex-col bg-slate-50">
-      <div className={`bg-white border-b border-gray-200 px-3 py-2.5 sm:px-6 sm:py-3.5 flex-col md:flex-row justify-between items-center gap-2.5 md:gap-0 sticky top-0 z-10 shadow-sm md:shadow-none ${activeTab === 'chats' && activeRecipient ? 'hidden md:flex' : 'flex'}`}>
-        <div className="flex space-x-1 bg-slate-100 p-1 rounded-xl w-full md:w-auto">
+    <div className="h-full min-h-0 min-w-0 flex flex-col bg-slate-50 overflow-hidden">
+      <div className={`bg-white border-b border-gray-200 px-2.5 py-2 sm:px-6 sm:py-3.5 flex-col md:flex-row justify-between items-center gap-2 md:gap-0 shrink-0 shadow-sm md:shadow-none ${activeTab === 'chats' && activeRecipient ? 'hidden md:flex' : 'flex'}`}>
+        <div className="flex space-x-1 bg-slate-100 p-1 rounded-xl w-full md:w-auto min-w-0">
           <button
             onClick={() => setActiveTab('announcements')}
-            className={`flex-1 md:flex-none justify-center flex items-center gap-2 px-3.5 py-2.5 rounded-lg text-xs sm:text-sm font-bold transition-all ${activeTab === 'announcements' ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+            className={`flex-1 md:flex-none justify-center flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2.5 rounded-lg text-xs sm:text-sm font-bold whitespace-nowrap transition-all min-w-0 ${activeTab === 'announcements' ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
           >
-            <Megaphone className="w-4 h-4 shrink-0" /> Announcements
+            <Megaphone className="w-4 h-4 shrink-0" /> <span className="truncate">Announcements</span>
           </button>
           <button
             onClick={() => setActiveTab('chats')}
-            className={`flex-1 md:flex-none justify-center flex items-center gap-2 px-3.5 py-2.5 rounded-lg text-xs sm:text-sm font-bold transition-all ${activeTab === 'chats' ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+            className={`flex-1 md:flex-none justify-center flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2.5 rounded-lg text-xs sm:text-sm font-bold whitespace-nowrap transition-all min-w-0 ${activeTab === 'chats' ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
           >
-            <MessageSquare className="w-4 h-4 shrink-0" /> Messages
+            <MessageSquare className="w-4 h-4 shrink-0" /> <span className="truncate">Messages</span>
             {unreadCount > 0 && (
-              <span className="bg-red-500 text-white text-xs font-bold px-2 py-0.5 rounded-full">{unreadCount}</span>
+              <span className="bg-red-500 text-white text-[10px] sm:text-xs font-bold px-1.5 sm:px-2 py-0.5 rounded-full shrink-0">{unreadCount}</span>
             )}
           </button>
         </div>
@@ -316,11 +347,37 @@ export const Communication: React.FC<CommunicationProps> = ({ role, currentUser,
         )}
       </div>
 
-      <div className="flex-1 overflow-hidden">
+      <div className="flex-1 min-h-0 min-w-0 overflow-hidden">
         {activeTab === 'announcements' ? (
           <div className="h-full overflow-y-auto p-4 md:p-6 bg-slate-50/50">
             <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 md:gap-6 pb-24 md:pb-6">
-              {announcements.length === 0 ? (
+              {loadError && !loadingAnnouncements && (
+                <div className="col-span-full flex items-center justify-between gap-3 p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold">
+                  <span>{loadError}</span>
+                  <button type="button" onClick={() => loadData()} className="px-3 py-1.5 rounded-lg bg-rose-600 text-white shrink-0">
+                    Retry
+                  </button>
+                </div>
+              )}
+              {loadingAnnouncements ? (
+                Array.from({ length: 3 }).map((_, idx) => (
+                  <div key={idx} className="p-5 sm:p-6 bg-white rounded-2xl border border-slate-100 shadow-sm space-y-4 animate-pulse">
+                    <div className="flex justify-between">
+                      <div className="h-5 w-24 bg-slate-200 rounded" />
+                      <div className="h-4 w-16 bg-slate-100 rounded" />
+                    </div>
+                    <div className="h-5 w-3/4 bg-slate-200 rounded" />
+                    <div className="space-y-2">
+                      <div className="h-3.5 w-full bg-slate-100 rounded" />
+                      <div className="h-3.5 w-5/6 bg-slate-100 rounded" />
+                    </div>
+                    <div className="pt-3 border-t border-slate-100 flex justify-between">
+                      <div className="h-4 w-20 bg-slate-100 rounded" />
+                      <div className="h-6 w-16 bg-slate-200 rounded-full" />
+                    </div>
+                  </div>
+                ))
+              ) : announcements.length === 0 ? (
                 <div className="col-span-full text-center py-12 text-slate-400">
                   <Megaphone className="w-12 h-12 mx-auto mb-3 opacity-20" />
                   <p className="text-sm font-medium">No announcements yet</p>
@@ -391,24 +448,25 @@ export const Communication: React.FC<CommunicationProps> = ({ role, currentUser,
             </div>
           </div>
         ) : (
-          <div className="h-full flex">
-            <div className={`h-full bg-white border-r border-slate-200 md:w-80 lg:w-96 shrink-0 ${activeRecipient ? 'hidden md:block' : 'w-full'}`}>
+          <div className="h-full min-h-0 min-w-0 flex overflow-hidden">
+            <div className={`h-full min-h-0 min-w-0 overflow-hidden bg-white md:border-r border-slate-200 md:w-80 lg:w-96 shrink-0 ${activeRecipient ? 'hidden md:block' : 'w-full'}`}>
               <ChatSidebar
                 currentUser={{ id: currentUserId, name: currentUserName, role }}
                 threads={threads}
+                loading={loadingThreads}
                 selectedThreadId={selectedThreadId}
                 onSelectThread={handleThreadSelect}
                 userMap={userMap}
                 onNewChat={() => setIsNewChatOpen(true)}
               />
             </div>
-            <div className={`flex-1 bg-slate-50/50 h-full ${activeRecipient ? 'block' : 'hidden md:block'}`}>
+            <div className={`flex-1 min-w-0 min-h-0 overflow-hidden bg-slate-50/50 h-full ${activeRecipient ? 'flex flex-col' : 'hidden md:flex md:flex-col'}`}>
               {activeRecipient ? (
                 <ChatWindow
                   currentUser={{ id: currentUserId, name: currentUserName, role }}
                   recipient={{ ...activeRecipient, role: activeRecipient.role as UserRole }}
                   onClose={() => setActiveRecipient(null)}
-                  onMessageSent={loadData}
+                  onMessageSent={() => loadData({ silent: true })}
                   showToast={showToast}
                 />
               ) : (

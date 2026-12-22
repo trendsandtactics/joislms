@@ -78,6 +78,12 @@ export function clearAllClientData() {
   try {
     localStorage.removeItem(DB_KEY);
     localStorage.removeItem(SESSION_KEY);
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('JOIS_REALTIME_INBOX_V1_')) {
+        localStorage.removeItem(k);
+      }
+    }
     sessionStorage.clear();
   } catch {}
 }
@@ -379,6 +385,11 @@ class PersistenceService {
       });
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
+        // Remove rejected item from local cache on 4xx/5xx server rejection so it doesn't ghost
+        const rollbackLocal = await this.getLocalDB();
+        const rollbackList = (rollbackLocal[collection] || []) as any[];
+        rollbackLocal[collection] = rollbackList.filter((i: any) => i.id !== item.id) as any;
+        await this.saveLocalDB(rollbackLocal);
         throw new Error(errData.error || `HTTP ${res.status}`);
       }
 

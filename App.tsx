@@ -11,10 +11,12 @@ import { resetDataStore } from './services/dataStore';
 import { cryptoService } from './services/cryptoService';
 import {
   clearAndroidBackgroundSession,
+  clearRealtimeInbox,
   initAlertTrackerForUser,
   isNativeAndroid,
   listenForAlertTaps,
   requestAlertPermission,
+  setAndroidAppVisibility,
   syncAndroidBackgroundSession
 } from './services/alertService';
 
@@ -161,6 +163,7 @@ function App() {
         setSessionError(reason);
       }
       clearAndroidBackgroundSession();
+      clearRealtimeInbox();
       resetDataStore();
       setSelectedChildId(null);
       setIsAuthenticated(false);
@@ -196,9 +199,9 @@ function App() {
     };
   }, []);
 
-  const showToast = useCallback((title: string, type: ToastType = 'success', description?: string) => {
+  const showToast = useCallback((title: string, type: ToastType = 'success', description?: string, onClick?: () => void) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setToasts(prev => [...prev, { id, title, type, description }]);
+    setToasts(prev => [...prev, { id, title, type, description, onClick }]);
   }, []);
 
   const removeToast = useCallback((id: string) => {
@@ -206,6 +209,7 @@ function App() {
   }, []);
 
   const handleLoginSuccess = (loggedInUser: any, userRole: UserRole) => {
+    clearRealtimeInbox();
     resetDataStore();
     db.clearCache();
     setSelectedChildId(null);
@@ -262,6 +266,7 @@ function App() {
       await authFetch('/api/auth/logout', { method: 'POST' });
     } catch {}
     clearAndroidBackgroundSession();
+    clearRealtimeInbox();
     resetDataStore();
     setSelectedChildId(null);
     setIsAuthenticated(false);
@@ -333,15 +338,28 @@ function App() {
     const handleSwMessage = (event: MessageEvent) => {
       if (event.data && event.data.type === 'SYNC_COMPLETED') {
         showToast('Background Sync Complete', 'success', `Synced task: ${event.data.tag}`);
+      } else if (event.data && event.data.type === 'PUSH_RECEIVED') {
+        window.dispatchEvent(new CustomEvent('jois:push-received', { detail: event.data.data }));
       }
     };
+
+    const handleVisibilityChange = () => {
+      if (isNativeAndroid()) {
+        setAndroidAppVisibility(!document.hidden).catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.addEventListener('message', handleSwMessage);
       return () => {
         navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
       };
     }
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, [showToast]);
 
   // Handle tapping native Android notifications to open exact section or chat thread
@@ -505,8 +523,8 @@ function App() {
           isOnline={isOnline}
         />
 
-        <main className="flex-1 overflow-y-auto relative bg-slate-50 scroll-smooth no-scrollbar">
-          <div className="w-full h-full">
+        <main className="flex-1 min-h-0 min-w-0 overflow-y-auto relative bg-slate-50 scroll-smooth no-scrollbar">
+          <div className="w-full h-full min-h-0 min-w-0">
             <ErrorBoundary onReset={() => setCurrentView(View.DASHBOARD)}>
               <Suspense fallback={<DashboardSkeleton cards={4} />}>
                 {renderView()}

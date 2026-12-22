@@ -100,6 +100,8 @@ export function getDbDiagnosticHint() {
       return 'MySQL login rejected (ER_ACCESS_DENIED_ERROR). Check DB_USER, DB_PASSWORD, and remote user host privileges.';
     case 'ER_BAD_DB_ERROR':
       return 'MySQL database does not exist (ER_BAD_DB_ERROR). Verify DB_NAME in environment variables.';
+    case 'ER_USER_LIMIT_REACHED':
+      return 'MySQL hourly connection limit reached (max_connections_per_hour). Wait for the hourly reset or increase the limit in your MySQL host.';
     case 'HANDSHAKE_SSL_ERROR':
       return 'MySQL SSL handshake failed. Check DB_SSL and DB_SSL_REJECT_UNAUTHORIZED settings.';
     default:

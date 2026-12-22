@@ -14,6 +14,7 @@ interface ChatThread {
 interface ChatSidebarProps {
   currentUser: { id: string; name: string; role: UserRole };
   threads: ChatThread[];
+  loading?: boolean;
   selectedThreadId: string | null;
   onSelectThread: (threadId: string) => void;
   userMap: Record<string, { name: string; role: string; image?: string }>;
@@ -48,6 +49,7 @@ function stripReplyEnvelope(text: string): string {
 export const ChatSidebar: React.FC<ChatSidebarProps> = ({
   currentUser,
   threads,
+  loading = false,
   selectedThreadId,
   onSelectThread,
   userMap,
@@ -104,9 +106,9 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
   };
 
   return (
-    <div className="w-full md:w-80 lg:w-96 bg-white md:border-r border-slate-200 flex flex-col h-full">
+    <div className="w-full min-w-0 min-h-0 bg-white flex flex-col h-full overflow-hidden">
       {/* WhatsApp-style Top Header */}
-      <div className="px-4 py-3.5 bg-[#075E54] text-white flex items-center justify-between shrink-0">
+      <div className="px-3.5 py-3 bg-[#075E54] text-white flex items-center justify-between gap-2 shrink-0 min-w-0">
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-10 h-10 rounded-full bg-white/20 flex items-center justify-center font-bold text-base shrink-0">
             {currentUser.name?.[0] || 'U'}
@@ -177,7 +179,20 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
 
       {/* Thread List */}
       <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
-        {filteredThreads.map(thread => {
+        {loading ? (
+          Array.from({ length: 5 }).map((_, idx) => (
+            <div key={idx} className="px-3.5 py-3.5 flex items-center gap-3 animate-pulse bg-white">
+              <div className="w-10 h-10 rounded-full bg-slate-200 shrink-0" />
+              <div className="flex-1 min-w-0 space-y-2">
+                <div className="flex justify-between gap-2">
+                  <div className="h-3.5 w-32 bg-slate-200 rounded" />
+                  <div className="h-3 w-10 bg-slate-100 rounded" />
+                </div>
+                <div className="h-3 w-4/5 bg-slate-100 rounded" />
+              </div>
+            </div>
+          ))
+        ) : filteredThreads.map(thread => {
           const otherId = thread.participants.find(p => p !== currentUser.id) || thread.participants[0];
           const otherUser = userMap[otherId] || { name: otherId || 'School Contact', role: 'User' };
           const isSelected = selectedThreadId === thread.threadId;
@@ -191,11 +206,11 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
               key={thread.threadId}
               type="button"
               onClick={() => onSelectThread(thread.threadId)}
-              className={`w-full text-left px-4 py-3.5 flex items-center gap-3 transition-colors ${
+              className={`w-full text-left px-3 py-3 sm:px-4 sm:py-3.5 flex items-center gap-2.5 sm:gap-3 transition-colors min-w-0 ${
                 isSelected ? 'bg-[#F0F2F5]' : 'hover:bg-slate-50 bg-white'
               }`}
             >
-              <div className="w-11 h-11 rounded-full bg-emerald-100 text-[#075E54] flex items-center justify-center font-bold text-base overflow-hidden shrink-0 border border-slate-200">
+              <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-emerald-100 text-[#075E54] flex items-center justify-center font-bold text-sm sm:text-base overflow-hidden shrink-0 border border-slate-200">
                 {otherUser.image ? (
                   <img src={otherUser.image} alt={otherUser.name} className="w-full h-full object-cover" />
                 ) : (
@@ -204,20 +219,20 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
               </div>
 
               <div className="flex-1 min-w-0">
-                <div className="flex justify-between items-center gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <h4 className="font-bold text-sm sm:text-base text-slate-900 truncate">{otherUser.name}</h4>
-                    <span className="text-xs font-bold uppercase px-2 py-0.5 rounded bg-slate-100 text-slate-600 shrink-0">
+                <div className="flex justify-between items-center gap-1.5 min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <h4 className="font-bold text-sm text-slate-900 truncate">{otherUser.name}</h4>
+                    <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 shrink-0">
                       {otherUser.role}
                     </span>
                   </div>
-                  <span className={`text-xs shrink-0 font-medium ${unread > 0 ? 'text-[#25D366]' : 'text-slate-400'}`}>
+                  <span className={`text-[11px] shrink-0 font-medium ${unread > 0 ? 'text-[#25D366]' : 'text-slate-400'}`}>
                     {formatThreadTime(thread.lastMessage?.timestamp)}
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between gap-2 mt-1">
-                  <p className="text-xs sm:text-sm text-slate-500 truncate flex items-center gap-1">
+                <div className="flex items-center justify-between gap-2 mt-1 min-w-0">
+                  <p className="text-xs sm:text-sm text-slate-500 truncate flex items-center gap-1 min-w-0">
                     {isSentByMe && (
                       thread.lastMessage?.isRead ? (
                         <CheckCheck className="w-4 h-4 text-sky-500 shrink-0" />
@@ -229,7 +244,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                     <span className="truncate">{previewText || 'PDF / Attachment'}</span>
                   </p>
                   {unread > 0 && (
-                    <span className="min-w-[22px] h-5.5 px-2 rounded-full bg-[#25D366] text-white text-xs font-bold flex items-center justify-center shrink-0">
+                    <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#25D366] text-white text-[11px] font-bold flex items-center justify-center shrink-0">
                       {unread > 99 ? '99+' : unread}
                     </span>
                   )}
@@ -239,7 +254,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
           );
         })}
 
-        {filteredThreads.length === 0 && (
+        {!loading && filteredThreads.length === 0 && (
           <div className="p-8 text-center text-slate-400 text-sm">
             {searchQuery || filterMode === 'unread' ? 'No matching conversations.' : 'No conversations yet. Click "+ New" to chat with a Teacher, Parent, or Admin.'}
           </div>

@@ -51,11 +51,13 @@ interface JoisAlertsPluginInterface {
   }): Promise<{ shown: boolean }>;
   configureBackgroundSync(options: {
     enabled: boolean;
+    realtimeEnabled?: boolean;
     apiBaseUrl?: string;
     authToken?: string;
     userId?: string;
     role?: string;
   }): Promise<void>;
+  setAppVisibility(options: { foreground: boolean }): Promise<void>;
   markSeenFingerprints(options: { fingerprints: string[] }): Promise<void>;
   getPendingLaunchAction(): Promise<{ action: AlertTapAction | null }>;
   addListener(
@@ -67,8 +69,40 @@ interface JoisAlertsPluginInterface {
 const JoisAlerts = registerPlugin<JoisAlertsPluginInterface>('JoisAlerts');
 
 const SEEN_STORAGE_PREFIX = 'JOIS_SEEN_ALERTS_V1_';
+const INBOX_STORAGE_PREFIX = 'JOIS_REALTIME_INBOX_V1_';
 const ALERTS_ENABLED_KEY = 'JOIS_ALERTS_ENABLED_V1';
+const DEFAULT_ANDROID_API_BASE = 'https://joislms.vercel.app';
 const MAX_SEEN_CACHE = 250;
+
+export function getRealtimeInboxKey(userId?: string): string {
+  return `${INBOX_STORAGE_PREFIX}${userId || activeUserKey || 'default'}`;
+}
+
+export function clearRealtimeInbox(userId?: string): void {
+  try {
+    if (userId) {
+      localStorage.removeItem(`${INBOX_STORAGE_PREFIX}${userId}`);
+    } else {
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith(INBOX_STORAGE_PREFIX)) {
+          localStorage.removeItem(k);
+        }
+      }
+    }
+  } catch {}
+}
+
+export function resolveNotificationApiBaseUrl(): string {
+  const envBase = ((import.meta as any).env?.VITE_API_BASE_URL || '').replace(/\/$/, '');
+  if (envBase) return envBase;
+  if (isNativeAndroid()) return DEFAULT_ANDROID_API_BASE;
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  if (origin && !/^https?:\/\/localhost(?::\d+)?$/i.test(origin)) {
+    return origin;
+  }
+  return DEFAULT_ANDROID_API_BASE;
+}
 
 let memorySeenSet = new Set<string>();
 let activeUserKey = '';
@@ -268,18 +302,25 @@ export async function syncAndroidBackgroundSession(user: any, role: string): Pro
   const token = getAuthToken();
   if (!token || !user?.id) return;
 
-  const envBase = ((import.meta as any).env?.VITE_API_BASE_URL || '').replace(/\/$/, '');
-  const apiBaseUrl = envBase || (typeof window !== 'undefined' ? window.location.origin : '');
+  const apiBaseUrl = resolveNotificationApiBaseUrl();
   if (!apiBaseUrl) return;
 
   try {
     await JoisAlerts.configureBackgroundSync({
       enabled: isAlertsEnabled(),
+      realtimeEnabled: true,
       apiBaseUrl,
       authToken: token,
       userId: String(user.id),
       role: String(role || '')
     });
+  } catch {}
+}
+
+export async function setAndroidAppVisibility(foreground: boolean): Promise<void> {
+  if (!isNativeAndroid()) return;
+  try {
+    await JoisAlerts.setAppVisibility({ foreground });
   } catch {}
 }
 

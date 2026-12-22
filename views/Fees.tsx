@@ -52,6 +52,18 @@ import {
 import { JOIS_LOGO_URL, JOIS_LOCAL_LOGO } from '../data/mockData';
 import { ToastType } from '../components/Toast';
 import { buildInvoicePdfBytesWithAssets, downloadInvoicePdf } from '../services/invoicePdf';
+import { isNativeAndroid } from '../services/alertService';
+
+function canDisplayInlinePdf(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (isNativeAndroid()) return false;
+  const ua = navigator.userAgent || '';
+  const isMobileUa = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua);
+  const isCoarsePointer = Boolean(window.matchMedia?.('(pointer: coarse)')?.matches);
+  const pdfUnsupported =
+    typeof navigator.pdfViewerEnabled === 'boolean' && navigator.pdfViewerEnabled === false;
+  return !isMobileUa && !isCoarsePointer && !pdfUnsupported && window.innerWidth >= 768;
+}
 import {
   ChildSwitcher,
   ConfirmDialog,
@@ -169,7 +181,10 @@ export const Fees: React.FC<FeesProps> = ({
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
   const [receiptPdfUrl, setReceiptPdfUrl] = useState<string | null>(null);
   const [receiptPdfLoading, setReceiptPdfLoading] = useState(false);
-  const [receiptPreviewMode, setReceiptPreviewMode] = useState<'pdf' | 'html'>('pdf');
+  const [receiptPreviewMode, setReceiptPreviewMode] = useState<'pdf' | 'html'>(() =>
+    canDisplayInlinePdf() ? 'pdf' : 'html'
+  );
+  const inlinePdfSupported = canDisplayInlinePdf();
   const [checkoutInvoice, setCheckoutInvoice] = useState<Invoice | null>(null);
   const [checkoutAmount, setCheckoutAmount] = useState('');
   const [checkoutMethod, setCheckoutMethod] = useState<'Online' | 'Cash' | 'Cheque' | 'UPI' | 'Card' | 'NetBanking'>('UPI');
@@ -412,7 +427,7 @@ export const Fees: React.FC<FeesProps> = ({
     }
     let cancelled = false;
     setReceiptPdfLoading(true);
-    setReceiptPreviewMode('pdf');
+    setReceiptPreviewMode(canDisplayInlinePdf() ? 'pdf' : 'html');
     const sig = adminSignature || (isAdmin ? currentUser?.signature : null);
     buildInvoicePdfBytesWithAssets(selectedInvoice, {
       studentProgram: studentMap[selectedInvoice.studentId]?.program,
@@ -594,27 +609,29 @@ export const Fees: React.FC<FeesProps> = ({
               <X className="w-5 h-5" />
             </button>
             <div className="flex items-center flex-wrap gap-2">
-              <div className="flex p-1 rounded-xl bg-white/15 border border-white/20">
-                <button
-                  type="button"
-                  onClick={() => setReceiptPreviewMode('pdf')}
-                  className={`px-3 py-1.5 rounded-lg text-[11px] font-black uppercase tracking-wider transition-all ${
-                    receiptPreviewMode === 'pdf' ? 'bg-white text-[#003B7A]' : 'text-white/80 hover:text-white'
-                  }`}
-                >
-                  PDF View
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setReceiptPreviewMode('html')}
-                  className={`px-3 py-1.5 rounded-lg text-[11px] font-black uppercase tracking-wider transition-all ${
-                    receiptPreviewMode === 'html' ? 'bg-white text-[#003B7A]' : 'text-white/80 hover:text-white'
-                  }`}
-                >
-                  Mobile View
-                </button>
-              </div>
-              {receiptPdfUrl && (
+              {inlinePdfSupported && (
+                <div className="flex p-1 rounded-xl bg-white/15 border border-white/20">
+                  <button
+                    type="button"
+                    onClick={() => setReceiptPreviewMode('pdf')}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-black uppercase tracking-wider transition-all ${
+                      receiptPreviewMode === 'pdf' ? 'bg-white text-[#003B7A]' : 'text-white/80 hover:text-white'
+                    }`}
+                  >
+                    PDF View
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReceiptPreviewMode('html')}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-black uppercase tracking-wider transition-all ${
+                      receiptPreviewMode === 'html' ? 'bg-white text-[#003B7A]' : 'text-white/80 hover:text-white'
+                    }`}
+                  >
+                    Receipt View
+                  </button>
+                </div>
+              )}
+              {receiptPdfUrl && inlinePdfSupported && (
                 <a
                   href={receiptPdfUrl}
                   target="_blank"
@@ -642,8 +659,30 @@ export const Fees: React.FC<FeesProps> = ({
           </div>
 
           {receiptPreviewMode === 'pdf' && (
-            <div className="w-full h-[78vh] bg-white rounded-3xl overflow-hidden shadow-2xl border border-white/20 mb-4 print:hidden flex items-center justify-center">
-              {receiptPdfLoading ? (
+            <div className={`w-full h-[78vh] bg-white rounded-3xl overflow-hidden shadow-2xl border border-white/20 mb-4 print:hidden flex items-center justify-center ${!inlinePdfSupported || receiptPdfLoading || !receiptPdfUrl ? 'p-6' : ''}`}>
+              {!inlinePdfSupported ? (
+                <div className="max-w-sm text-center space-y-4">
+                  <FileText className="w-10 h-10 text-[#003B7A] mx-auto" />
+                  <p className="text-sm font-black text-slate-900">Inline PDF preview is not supported on this device</p>
+                  <p className="text-xs font-medium text-slate-500">Use Receipt View for instant mobile preview, or download the PDF file.</p>
+                  <div className="flex flex-wrap justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setReceiptPreviewMode('html')}
+                      className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#003B7A] text-white text-xs font-bold"
+                    >
+                      Receipt View
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadPdf(selectedInvoice)}
+                      className="min-h-[44px] px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center gap-2"
+                    >
+                      <Download className="w-4 h-4" /> Download PDF
+                    </button>
+                  </div>
+                </div>
+              ) : receiptPdfLoading ? (
                 <div className="flex flex-col items-center gap-3 text-slate-500">
                   <Loader2 className="w-8 h-8 animate-spin text-[#003B7A]" />
                   <p className="text-xs font-black uppercase tracking-widest">Generating exact PDF preview…</p>
@@ -655,7 +694,7 @@ export const Fees: React.FC<FeesProps> = ({
                   className="w-full h-full border-0 bg-slate-100"
                 />
               ) : (
-                <p className="text-xs font-bold text-slate-500">Preview unavailable — click Download PDF or switch to Mobile View.</p>
+                <p className="text-xs font-bold text-slate-500">Preview unavailable — click Download PDF or switch to Receipt View.</p>
               )}
             </div>
           )}

@@ -31,6 +31,7 @@ export const CreateAnnouncementModal: React.FC<CreateAnnouncementModalProps> = (
   const [isPinned, setIsPinned] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const isAdminOrFounder = userRole === UserRole.ADMIN || userRole === UserRole.FOUNDER;
@@ -38,6 +39,7 @@ export const CreateAnnouncementModal: React.FC<CreateAnnouncementModalProps> = (
   // Initialize form data when modal opens
   useEffect(() => {
     if (isOpen) {
+      setFormError(null);
       if (initialData) {
         setTitle(initialData.title);
         setMessage(initialData.message);
@@ -69,8 +71,8 @@ export const CreateAnnouncementModal: React.FC<CreateAnnouncementModalProps> = (
           size: `${(file.size / 1024).toFixed(1)} KB`
         };
         setAttachments(prev => [...prev, newAttachment]);
-      } catch (error) {
-        console.error("Upload failed", error);
+      } catch (error: any) {
+        setFormError(error?.message || 'File upload failed. Please try a smaller supported file.');
       } finally {
         setIsUploading(false);
       }
@@ -79,28 +81,40 @@ export const CreateAnnouncementModal: React.FC<CreateAnnouncementModalProps> = (
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
+
+    const cleanTitle = title.trim();
+    const cleanMessage = message.trim();
+    if (!cleanTitle) {
+      setFormError('Please enter an announcement title.');
+      return;
+    }
+    if (!cleanMessage) {
+      setFormError('Please enter the announcement message.');
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       // Ensure correct classId for teachers even if state didn't update
-      const effectiveClassId = (!isAdminOrFounder) ? (userClassId || '') : classId;
+      const effectiveClassId = (!isAdminOrFounder) ? (userClassId || '').trim() : classId;
 
       if (!isAdminOrFounder && !effectiveClassId) {
-        console.error("No class assigned to user, cannot post.");
-        setIsSubmitting(false);
+        setFormError('No class is assigned to your account. Please ask an Admin to assign a class before posting.');
         return;
       }
 
       await onSubmit({
-        title,
-        message,
+        title: cleanTitle,
+        message: cleanMessage,
         // If Admin selects 'All', send null. If Teacher, send their classId.
         classId: (isAdminOrFounder && effectiveClassId === 'All') ? null : effectiveClassId,
         attachments,
         isPinned
       });
       onClose();
-    } catch (error) {
-      console.error("Failed to post announcement", error);
+    } catch (error: any) {
+      setFormError(error?.message || 'Failed to save announcement. Please try again.');
     } finally {
       setIsSubmitting(false);
     }
@@ -121,7 +135,12 @@ export const CreateAnnouncementModal: React.FC<CreateAnnouncementModalProps> = (
         </div>
 
         {/* Form Body */}
-        <form onSubmit={handleSubmit} className="p-8 space-y-6 overflow-y-auto custom-scrollbar">
+        <form onSubmit={handleSubmit} className="p-5 sm:p-8 space-y-5 sm:space-y-6 overflow-y-auto custom-scrollbar">
+          {formError && (
+            <div role="alert" className="px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold">
+              {formError}
+            </div>
+          )}
           
           {/* Pin Toggle */}
           <div className="flex justify-end">

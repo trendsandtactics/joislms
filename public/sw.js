@@ -128,7 +128,18 @@ self.addEventListener('push', (event) => {
   };
 
   event.waitUntil(
-    self.registration.showNotification(data.title, notificationOptions)
+    Promise.all([
+      self.registration.showNotification(data.title, notificationOptions),
+      self.clients.matchAll({ includeUncontrolled: true, type: 'window' }).then((allClients) => {
+        for (const client of allClients) {
+          client.postMessage({
+            type: 'PUSH_RECEIVED',
+            data,
+            timestamp: new Date().toISOString()
+          });
+        }
+      })
+    ])
   );
 });
 

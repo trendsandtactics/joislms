@@ -168,6 +168,31 @@ async function fetchCollectionRaw(collection) {
   }
 }
 
+const SQL_TIMESTAMP_COLUMNS = new Set(['created_at', 'updated_at', 'paid_at']);
+const SQL_BOOLEAN_COLUMNS = new Set(['is_pinned', 'is_read']);
+
+function formatSqlValue(snakeKey, rawVal) {
+  if (rawVal === undefined || rawVal === null) return null;
+  if (SQL_BOOLEAN_COLUMNS.has(snakeKey)) {
+    return rawVal ? 1 : 0;
+  }
+  if (SQL_TIMESTAMP_COLUMNS.has(snakeKey) && typeof rawVal === 'string') {
+    const trimmed = rawVal.trim();
+    if (!trimmed) return null;
+    if (/^\d{4}-\d{2}-\d{2}T/.test(trimmed)) {
+      const d = new Date(trimmed);
+      if (!Number.isNaN(d.getTime())) {
+        return d.toISOString().slice(0, 19).replace('T', ' ');
+      }
+    }
+    return trimmed;
+  }
+  if (typeof rawVal === 'object') {
+    return JSON.stringify(rawVal);
+  }
+  return rawVal;
+}
+
 async function insertOrUpdateItem(table, item) {
   if (!pool) return;
   const columns = [];
@@ -180,12 +205,7 @@ async function insertOrUpdateItem(table, item) {
     if (!isAllowedColumn(table, snakeKey)) continue;
     if (hasTable(table) && !hasTableColumn(table, snakeKey)) continue;
     columns.push(`\`${snakeKey}\``);
-
-    let val = item[key];
-    if (val !== null && typeof val === 'object') {
-      val = JSON.stringify(val);
-    }
-    values.push(val);
+    values.push(formatSqlValue(snakeKey, item[key]));
     placeholders.push('?');
   }
 
@@ -206,12 +226,7 @@ async function updateItemColumns(table, id, updates) {
     if (!isAllowedColumn(table, snakeKey)) continue;
     if (hasTable(table) && !hasTableColumn(table, snakeKey)) continue;
     setClauses.push(`\`${snakeKey}\` = ?`);
-
-    let val = updates[key];
-    if (val !== null && typeof val === 'object') {
-      val = JSON.stringify(val);
-    }
-    values.push(val);
+    values.push(formatSqlValue(snakeKey, updates[key]));
   }
 
   if (setClauses.length === 0) return;
@@ -1169,7 +1184,9 @@ app.get('/api/notifications/feed', requireAuth, async (req, res) => {
 
   const userIds = getUserIdentifiers(req.user);
 
-  await Promise.all(collectionsToScan.map(async ({ name, method, tail }) => {
+  // Scan sequentially so a single notification poll does not burst-acquire multiple pooled MySQL connections
+  for (const { name, method, tail } of collectionsToScan) {
+    if (candidates.length >= limit) break;
     try {
       const rows = await fetchCollectionRaw(name);
       const scoped = await filterCollectionForUser(name, rows, req.user);
@@ -1185,16 +1202,24 @@ app.get('/api/notifications/feed', requireAuth, async (req, res) => {
         if (note) {
           await pushIfAllowed({
             id: note.fingerprint,
-            timestamp: row.timestamp || row.updatedAt || row.createdAt || row.requestDate || row.date || new Date().toISOString(),
+            timestamp: row.timestamp || row.updatedAt || row.createdAt || row.requestDate || row.date || '',
             ...note
           });
         }
       }
     } catch {}
-  }));
+  }
 
-  candidates.sort((a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime());
-  res.json({ items: candidates.slice(0, limit), serverTime: new Date().toISOString() });
+  candidates.sort((a, b) => {
+    const ta = a.timestamp ? new Date(a.timestamp).getTime() : 0;
+    const tb = b.timestamp ? new Date(b.timestamp).getTime() : 0;
+    return (Number.isNaN(tb) ? 0 : tb) - (Number.isNaN(ta) ? 0 : ta);
+  });
+  res.json({
+    items: candidates.slice(0, limit),
+    mode: process.env.VERCEL ? 'serverless' : 'realtime',
+    serverTime: new Date().toISOString()
+  });
 });
 
 app.get('/api/notifications/stream', requireAuth, (req, res) => {
@@ -1208,7 +1233,12 @@ app.get('/api/notifications/stream', requireAuth, (req, res) => {
 
   const client = { res, user: req.user };
   sseClients.add(client);
-  writeSseEvent(res, 'connected', { ok: true, userId: req.user.id, role: req.user.role });
+  writeSseEvent(res, 'connected', {
+    ok: true,
+    userId: req.user.id,
+    role: req.user.role,
+    mode: process.env.VERCEL ? 'serverless' : 'realtime'
+  });
 
   const heartbeat = setInterval(() => {
     try {
@@ -2158,6 +2188,7 @@ app.post('/api/:collection', requireAuth, async (req, res) => {
 
   const memStore = getMemoryStore(collection);
   const existingIdx = memStore.findIndex(i => i.id === itemToStore.id);
+  const prevMemSnapshot = existingIdx !== -1 ? { ...memStore[existingIdx] } : null;
   if (existingIdx !== -1) {
     memStore[existingIdx] = { ...memStore[existingIdx], ...itemToStore };
   } else {
@@ -2191,8 +2222,20 @@ app.post('/api/:collection', requireAuth, async (req, res) => {
     if (note) emitRealtimeNotification(note);
     res.json({ success: true, item: safeResponseItem });
   } catch (error) {
+    // Roll back memory entry on DB write failure so rejected rows never ghost in memory
+    const rollbackIdx = memStore.findIndex(i => i.id === itemToStore.id);
+    if (prevMemSnapshot) {
+      if (rollbackIdx !== -1) memStore[rollbackIdx] = prevMemSnapshot;
+    } else if (rollbackIdx !== -1) {
+      memStore.splice(rollbackIdx, 1);
+    }
     console.error(`Error inserting into ${table}:`, error.message);
-    res.status(500).json({ error: 'Failed to save record' });
+    const isRateLimited = error?.code === 'ER_USER_LIMIT_REACHED' || String(error?.message || '').includes('max_connections_per_hour');
+    res.status(isRateLimited ? 503 : 500).json({
+      error: isRateLimited
+        ? 'Database hourly connection limit reached. Please retry shortly.'
+        : (error?.message || 'Failed to save record')
+    });
   }
 });
 

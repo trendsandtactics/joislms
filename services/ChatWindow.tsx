@@ -83,6 +83,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
   const [inChatSearch, setInChatSearch] = useState('');
   const [isUploading, setIsUploading] = useState(false);
   const [isSending, setIsSending] = useState(false);
+  const [loadingMessages, setLoadingMessages] = useState(true);
   const [previewPdf, setPreviewPdf] = useState<{ name: string; blobUrl: string } | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -96,25 +97,35 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
     }, 80);
   };
 
-  const loadMessages = useCallback(async () => {
-    const msgs = await schoolService.getMessagesForThread(currentUser.id, recipient.id);
-    const hasUnreadIncoming = msgs.some(m => m.senderId === recipient.id && m.receiverId === currentUser.id && !m.isRead);
-    setMessages(
-      hasUnreadIncoming
-        ? msgs.map(m => (m.senderId === recipient.id && m.receiverId === currentUser.id ? { ...m, isRead: true } : m))
-        : msgs
-    );
-    if (hasUnreadIncoming) {
-      await schoolService.markThreadAsRead(currentUser.id, recipient.id);
-      onMessageSent?.();
+  const loadMessages = useCallback(async (isInitial = false) => {
+    if (isInitial) {
+      setLoadingMessages(true);
+    }
+    try {
+      const msgs = await schoolService.getMessagesForThread(currentUser.id, recipient.id);
+      const hasUnreadIncoming = msgs.some(m => m.senderId === recipient.id && m.receiverId === currentUser.id && !m.isRead);
+      setMessages(
+        hasUnreadIncoming
+          ? msgs.map(m => (m.senderId === recipient.id && m.receiverId === currentUser.id ? { ...m, isRead: true } : m))
+          : msgs
+      );
+      if (hasUnreadIncoming) {
+        await schoolService.markThreadAsRead(currentUser.id, recipient.id);
+        onMessageSent?.();
+      }
+    } finally {
+      if (isInitial) {
+        setLoadingMessages(false);
+      }
     }
   }, [currentUser.id, recipient.id, onMessageSent]);
 
   useEffect(() => {
-    loadMessages().then(scrollToBottom);
+    setMessages([]);
+    loadMessages(true).then(scrollToBottom);
     const interval = setInterval(() => {
-      loadMessages();
-    }, 4000);
+      loadMessages(false);
+    }, 8000);
     return () => clearInterval(interval);
   }, [loadMessages, threadId]);
 
@@ -305,25 +316,25 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
   }, [messages, inChatSearch]);
 
   return (
-    <div className="flex flex-col h-full bg-[#EFEAE2] overflow-hidden relative">
+    <div className="flex flex-col h-full min-h-0 min-w-0 w-full bg-[#EFEAE2] overflow-hidden relative">
       {/* WhatsApp-style Header */}
-      <div className="px-3.5 py-3 sm:px-4 sm:py-3.5 bg-[#075E54] text-white flex justify-between items-center shadow-sm shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
+      <div className="px-3 py-2.5 sm:px-4 sm:py-3.5 bg-[#075E54] text-white flex justify-between items-center gap-2 shadow-sm shrink-0 min-w-0">
+        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
           {onClose && (
-            <button onClick={onClose} aria-label="Back to conversations" className="md:hidden p-2 -ml-1 hover:bg-white/15 rounded-full text-white active:scale-95 transition-transform">
+            <button onClick={onClose} aria-label="Back to conversations" className="md:hidden p-2 -ml-1 hover:bg-white/15 rounded-full text-white active:scale-95 transition-transform shrink-0">
               <ArrowLeft className="w-5 h-5" />
             </button>
           )}
           <div className="relative shrink-0">
-            <div className="w-10 h-10 rounded-full bg-white/20 flex items-center justify-center text-white font-bold text-base overflow-hidden">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white/20 flex items-center justify-center text-white font-bold text-sm sm:text-base overflow-hidden">
               {recipient.image ? <img src={recipient.image} alt={recipient.name} className="w-full h-full object-cover" /> : recipient.name[0]}
             </div>
             <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-[#25D366] border-2 border-[#075E54]" />
           </div>
-          <div className="min-w-0">
-            <h3 className="font-bold text-base sm:text-lg leading-tight truncate">{recipient.name}</h3>
-            <p className="text-xs text-emerald-100 flex items-center gap-1 mt-0.5 truncate">
-              <Lock className="w-3 h-3 shrink-0" /> {recipient.role} • End-to-End Encrypted
+          <div className="min-w-0 flex-1">
+            <h3 className="font-bold text-sm sm:text-lg leading-tight truncate">{recipient.name}</h3>
+            <p className="text-[11px] sm:text-xs text-emerald-100 flex items-center gap-1 mt-0.5 truncate">
+              <Lock className="w-3 h-3 shrink-0" /> <span className="truncate">{recipient.role} • End-to-End Encrypted</span>
             </p>
           </div>
         </div>
@@ -334,11 +345,11 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
             aria-label="Search in conversation"
             className="p-2 hover:bg-white/15 rounded-full text-white transition-colors"
           >
-            <Search className="w-4.5 h-4.5" />
+            <Search className="w-5 h-5" />
           </button>
           {onClose && (
             <button onClick={onClose} aria-label="Close chat" className="hidden md:flex p-2 hover:bg-white/15 rounded-full text-white">
-              <X className="w-4.5 h-4.5" />
+              <X className="w-5 h-5" />
             </button>
           )}
         </div>
@@ -364,8 +375,15 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
       )}
 
       {/* Chat Messages Canvas */}
-      <div className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 space-y-3">
-        {visibleMessages.length === 0 ? (
+      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2.5 sm:px-6 py-3 sm:py-4 space-y-2.5 sm:space-y-3">
+        {loadingMessages ? (
+          <div className="space-y-3 py-2 animate-pulse">
+            <div className="flex justify-start"><div className="h-12 w-3/5 bg-white/80 rounded-2xl rounded-tl-sm" /></div>
+            <div className="flex justify-end"><div className="h-10 w-1/2 bg-[#D9FDD3]/80 rounded-2xl rounded-tr-sm" /></div>
+            <div className="flex justify-start"><div className="h-14 w-2/3 bg-white/80 rounded-2xl rounded-tl-sm" /></div>
+            <div className="flex justify-end"><div className="h-12 w-2/5 bg-[#D9FDD3]/80 rounded-2xl rounded-tr-sm" /></div>
+          </div>
+        ) : visibleMessages.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center px-4">
             <div className="bg-[#FFF5C4] text-[#54656F] px-4 py-3 rounded-xl text-xs sm:text-sm font-medium shadow-sm max-w-sm border border-amber-200/60">
               <div className="flex items-center justify-center gap-1.5 font-bold text-[#075E54] mb-1">
@@ -393,25 +411,22 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
                   </div>
                 )}
 
-                <div className={`flex group min-w-0 ${isMe ? 'justify-end pl-6 sm:pl-10' : 'justify-start pr-6 sm:pr-10'}`}>
-                  <div
-                    className={`relative min-w-0 max-w-full sm:max-w-[78%] rounded-2xl px-4 py-2.5 shadow-sm overflow-visible ${
-                      isMe ? 'bg-[#D9FDD3] text-slate-900 rounded-tr-sm' : 'bg-white text-slate-900 rounded-tl-sm'
-                    }`}
-                  >
+                <div className={`flex group items-start gap-1.5 min-w-0 w-full ${isMe ? 'justify-end' : 'justify-start'}`}>
+                  {isMe && (
                     <button
                       type="button"
-                      onClick={() => setReplyingTo({
-                        name: isMe ? 'You' : recipient.name,
-                        text: parsed.body
-                      })}
+                      onClick={() => setReplyingTo({ name: 'You', text: parsed.body })}
                       aria-label="Reply to message"
-                      className={`hidden sm:flex opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity absolute top-1.5 ${
-                        isMe ? '-left-9' : '-right-9'
-                      } p-1.5 rounded-full bg-white/95 text-slate-500 hover:text-[#075E54] shadow-sm`}
+                      className="hidden sm:flex opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity mt-1.5 p-1.5 rounded-full bg-white/95 text-slate-500 hover:text-[#075E54] shadow-sm shrink-0"
                     >
                       <CornerUpLeft className="w-4 h-4" />
                     </button>
+                  )}
+                  <div
+                    className={`relative min-w-0 max-w-[88%] sm:max-w-[78%] rounded-2xl px-3.5 py-2 sm:px-4 sm:py-2.5 shadow-sm overflow-hidden ${
+                      isMe ? 'bg-[#D9FDD3] text-slate-900 rounded-tr-sm' : 'bg-white text-slate-900 rounded-tl-sm'
+                    }`}
+                  >
 
                     {parsed.reply && (
                       <div className="mb-2 px-3 py-1.5 rounded-lg bg-black/5 border-l-4 border-[#25D366] text-xs sm:text-sm">
@@ -431,16 +446,16 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
                           return (
                             <div
                               key={aIdx}
-                              className="rounded-xl p-3 border bg-white/90 border-slate-200 text-slate-800 flex items-center justify-between gap-3"
+                              className="rounded-xl p-2.5 sm:p-3 border bg-white/90 border-slate-200 text-slate-800 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 min-w-0 max-w-full"
                             >
-                              <div className="flex items-center gap-2.5 min-w-0">
-                                <div className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0 bg-rose-50 text-rose-600">
-                                  <FileText className="w-5 h-5" />
+                              <div className="flex items-center gap-2 min-w-0 flex-1">
+                                <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center shrink-0 bg-rose-50 text-rose-600">
+                                  <FileText className="w-4 h-4 sm:w-5 sm:h-5" />
                                 </div>
-                                <div className="min-w-0">
+                                <div className="min-w-0 flex-1">
                                   <p className="text-xs sm:text-sm font-bold truncate">{att.name}</p>
-                                  <p className="text-xs text-slate-500 flex items-center gap-1 mt-0.5">
-                                    <Lock className="w-3 h-3 text-emerald-600 shrink-0" /> {pdf ? 'Encrypted PDF' : 'Encrypted File'}{att.size ? ` • ${att.size}` : ''}
+                                  <p className="text-[11px] text-slate-500 flex items-center gap-1 mt-0.5 truncate">
+                                    <Lock className="w-3 h-3 text-emerald-600 shrink-0" /> <span className="truncate">{pdf ? 'Encrypted PDF' : 'Encrypted File'}{att.size ? ` • ${att.size}` : ''}</span>
                                   </p>
                                 </div>
                               </div>
@@ -484,6 +499,16 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
                       )}
                     </div>
                   </div>
+                  {!isMe && (
+                    <button
+                      type="button"
+                      onClick={() => setReplyingTo({ name: recipient.name, text: parsed.body })}
+                      aria-label="Reply to message"
+                      className="hidden sm:flex opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity mt-1.5 p-1.5 rounded-full bg-white/95 text-slate-500 hover:text-[#075E54] shadow-sm shrink-0"
+                    >
+                      <CornerUpLeft className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
               </React.Fragment>
             );
@@ -538,14 +563,14 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
       )}
 
       {/* WhatsApp-style Composer Bar */}
-      <form onSubmit={handleSendMessage} className="p-2.5 sm:p-3 bg-[#F0F2F5] border-t border-slate-200 flex items-center gap-2 shrink-0">
+      <form onSubmit={handleSendMessage} className="px-2 py-2 sm:p-3 bg-[#F0F2F5] border-t border-slate-200 flex items-center gap-1.5 sm:gap-2 shrink-0 w-full min-w-0">
         <button
           type="button"
           onClick={() => setShowEmojiPicker(prev => !prev)}
           aria-label="Emoji picker"
-          className="p-2 text-slate-600 hover:bg-slate-200/70 rounded-full transition-colors shrink-0"
+          className="p-1.5 sm:p-2 text-slate-600 hover:bg-slate-200/70 rounded-full transition-colors shrink-0"
         >
-          <Smile className="w-5.5 h-5.5" />
+          <Smile className="w-5 h-5" />
         </button>
 
         <button
@@ -554,7 +579,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
           disabled={isUploading}
           aria-label="Attach PDF"
           title="Attach Encrypted PDF"
-          className="px-3 py-2 bg-white hover:bg-rose-50 text-rose-600 rounded-full text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-colors shrink-0 border border-slate-200"
+          className="p-1.5 sm:px-3 sm:py-2 bg-white hover:bg-rose-50 text-rose-600 rounded-full text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-colors shrink-0 border border-slate-200"
         >
           {isUploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileText className="w-4 h-4" />}
           <span className="hidden sm:inline">PDF</span>
@@ -567,9 +592,9 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
           disabled={isUploading}
           aria-label="Attach file"
           title="Attach Image or Document"
-          className="p-2 text-slate-600 hover:bg-slate-200/70 rounded-full transition-colors shrink-0"
+          className="p-1.5 sm:p-2 text-slate-600 hover:bg-slate-200/70 rounded-full transition-colors shrink-0"
         >
-          <Paperclip className="w-5.5 h-5.5" />
+          <Paperclip className="w-5 h-5" />
         </button>
         <input ref={fileInputRef} type="file" className="hidden" onChange={(e) => handleFileChange(e, false)} accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.txt" />
 
@@ -578,15 +603,15 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
           value={inputText}
           onChange={(e) => setInputText(e.target.value)}
           placeholder="Type a message..."
-          className="flex-1 bg-white border border-slate-200 rounded-full px-4 py-2.5 text-sm sm:text-base focus:outline-none focus:border-[#075E54] transition-all min-w-0"
+          className="flex-1 w-0 min-w-0 bg-white border border-slate-200 rounded-full px-3 sm:px-4 py-2 sm:py-2.5 text-sm sm:text-base focus:outline-none focus:border-[#075E54] transition-all"
         />
         <button
           type="submit"
           disabled={isSending || (!inputText.trim() && pendingAttachments.length === 0)}
           aria-label="Send message"
-          className="p-3 bg-[#075E54] hover:bg-[#064e46] text-white rounded-full disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-sm shrink-0"
+          className="w-10 h-10 sm:w-11 sm:h-11 bg-[#075E54] hover:bg-[#064e46] text-white rounded-full disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-sm shrink-0 flex items-center justify-center"
         >
-          {isSending ? <Loader2 className="w-4.5 h-4.5 animate-spin" /> : <Send className="w-4.5 h-4.5" />}
+          {isSending ? <Loader2 className="w-4 h-4 sm:w-5 sm:h-5 animate-spin" /> : <Send className="w-4 h-4 sm:w-5 sm:h-5" />}
         </button>
       </form>
 
@@ -622,11 +647,30 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
                 </button>
               </div>
             </div>
-            <iframe
-              src={previewPdf.blobUrl}
-              title={previewPdf.name}
-              className="w-full flex-1 border-0 bg-slate-100"
-            />
+            {typeof window !== 'undefined' && (/Android|webOS|iPhone|iPad|iPod/i.test(navigator.userAgent || '') || (typeof navigator.pdfViewerEnabled === 'boolean' && !navigator.pdfViewerEnabled) || window.innerWidth < 768) ? (
+              <div className="flex-1 flex flex-col items-center justify-center p-6 text-center bg-slate-50 gap-4">
+                <div className="w-14 h-14 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center">
+                  <FileText className="w-7 h-7" />
+                </div>
+                <div className="max-w-xs space-y-1">
+                  <p className="text-sm font-black text-slate-900 break-words">{previewPdf.name}</p>
+                  <p className="text-xs font-medium text-slate-500">Inline PDF preview is not supported on this mobile device. Tap Download to open it in your PDF reader.</p>
+                </div>
+                <a
+                  href={previewPdf.blobUrl}
+                  download={previewPdf.name}
+                  className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#075E54] hover:bg-[#064e46] text-white text-xs font-black uppercase tracking-wider flex items-center gap-2"
+                >
+                  <Download className="w-4 h-4" /> Download PDF
+                </a>
+              </div>
+            ) : (
+              <iframe
+                src={previewPdf.blobUrl}
+                title={previewPdf.name}
+                className="w-full flex-1 border-0 bg-slate-100"
+              />
+            )}
           </div>
         </div>
       )}

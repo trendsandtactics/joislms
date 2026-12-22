@@ -53,6 +53,7 @@ public class JoisAlertsPlugin extends Plugin {
     public static final String KEY_USER_ID = "user_id";
     public static final String KEY_USER_ROLE = "user_role";
     public static final String KEY_ENABLED = "alerts_enabled";
+    public static final String KEY_REALTIME_ENABLED = "realtime_enabled";
     public static final String KEY_SEEN_FINGERPRINTS = "seen_fingerprints";
     public static final String KEY_SEEDED = "alerts_seeded";
 
@@ -189,6 +190,34 @@ public class JoisAlertsPlugin extends Plugin {
         call.resolve(ret);
     }
 
+    @Override
+    protected void handleOnResume() {
+        super.handleOnResume();
+        updateServiceVisibility(true);
+    }
+
+    @Override
+    protected void handleOnPause() {
+        super.handleOnPause();
+        updateServiceVisibility(false);
+    }
+
+    private void updateServiceVisibility(boolean foreground) {
+        Context context = getContext();
+        if (context == null) return;
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        if (!prefs.getBoolean(KEY_ENABLED, false) || !prefs.getBoolean(KEY_REALTIME_ENABLED, true)) return;
+        if (prefs.getString(KEY_AUTH_TOKEN, "").isEmpty()) return;
+        startRealtimeService(context, foreground);
+    }
+
+    @PluginMethod
+    public void setAppVisibility(PluginCall call) {
+        boolean foreground = Boolean.TRUE.equals(call.getBoolean("foreground", true));
+        updateServiceVisibility(foreground);
+        call.resolve();
+    }
+
     @PluginMethod
     public void configureBackgroundSync(PluginCall call) {
         Context context = getContext();
@@ -198,6 +227,7 @@ public class JoisAlertsPlugin extends Plugin {
         }
 
         boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        boolean realtimeEnabled = Boolean.TRUE.equals(call.getBoolean("realtimeEnabled", true));
         String apiBaseUrl = call.getString("apiBaseUrl", "");
         String authToken = call.getString("authToken", "");
         String userId = call.getString("userId", "");
@@ -208,12 +238,14 @@ public class JoisAlertsPlugin extends Plugin {
 
         if (!enabled || authToken == null || authToken.isEmpty() || apiBaseUrl == null || apiBaseUrl.isEmpty()) {
             editor.putBoolean(KEY_ENABLED, false)
+                .putBoolean(KEY_REALTIME_ENABLED, false)
                 .remove(KEY_AUTH_TOKEN)
                 .remove(KEY_USER_ID)
                 .remove(KEY_USER_ROLE)
                 .remove(KEY_SEEN_FINGERPRINTS)
                 .putBoolean(KEY_SEEDED, false)
                 .apply();
+            stopRealtimeService(context);
             cancelBackgroundJob(context);
             call.resolve();
             return;
@@ -225,6 +257,7 @@ public class JoisAlertsPlugin extends Plugin {
         }
 
         editor.putBoolean(KEY_ENABLED, true)
+            .putBoolean(KEY_REALTIME_ENABLED, realtimeEnabled)
             .putString(KEY_API_BASE_URL, apiBaseUrl.replaceAll("/+$", ""))
             .putString(KEY_AUTH_TOKEN, authToken)
             .putString(KEY_USER_ID, userId)
@@ -232,6 +265,11 @@ public class JoisAlertsPlugin extends Plugin {
             .apply();
 
         scheduleBackgroundJob(context);
+        if (realtimeEnabled) {
+            startRealtimeService(context, true);
+        } else {
+            stopRealtimeService(context);
+        }
         call.resolve();
     }
 
@@ -313,6 +351,30 @@ public class JoisAlertsPlugin extends Plugin {
         if (scheduler != null) {
             scheduler.cancel(BACKGROUND_JOB_ID);
         }
+    }
+
+    public static void startRealtimeService(Context context, boolean appInForeground) {
+        if (context == null) return;
+        try {
+            Intent serviceIntent = new Intent(context, JoisRealtimeService.class);
+            serviceIntent.putExtra("app_in_foreground", appInForeground);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(serviceIntent);
+            } else {
+                context.startService(serviceIntent);
+            }
+        } catch (Exception ignored) {
+            // Fall back to JobScheduler on Android 12+ background FGS restrictions
+            scheduleBackgroundJob(context);
+        }
+    }
+
+    public static void stopRealtimeService(Context context) {
+        if (context == null) return;
+        try {
+            Intent serviceIntent = new Intent(context, JoisRealtimeService.class);
+            context.stopService(serviceIntent);
+        } catch (Exception ignored) {}
     }
 
     public static void ensureChannels(Context context) {

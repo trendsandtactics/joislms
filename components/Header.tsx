@@ -30,6 +30,7 @@ import { ToastType } from './Toast';
 import {
   AlertPermissionState,
   getAlertPermissionState,
+  getRealtimeInboxKey,
   hasSeededAlertsForUser,
   hasSeenAlert,
   initAlertTrackerForUser,
@@ -64,7 +65,7 @@ interface HeaderProps {
   toggleMobileMenu: () => void;
   onLogout?: () => void;
   onNavigate?: (view: View) => void;
-  showToast?: (title: string, type: ToastType, description?: string) => void;
+  showToast?: (title: string, type: ToastType, description?: string, onClick?: () => void) => void;
   isOnline?: boolean;
 }
 
@@ -96,7 +97,16 @@ export const Header: React.FC<HeaderProps> = ({
   const searchRef = useRef<HTMLDivElement>(null);
 
   const [showNotifications, setShowNotifications] = useState(false);
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>(() => {
+    try {
+      const raw = localStorage.getItem(getRealtimeInboxKey(currentUser?.id));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
   const [isLiveConnected, setIsLiveConnected] = useState(false);
   const [alertPerm, setAlertPerm] = useState<AlertPermissionState>('prompt');
   const notifRef = useRef<HTMLDivElement>(null);
@@ -104,7 +114,25 @@ export const Header: React.FC<HeaderProps> = ({
   useEffect(() => {
     initAlertTrackerForUser(currentUser?.id);
     getAlertPermissionState().then(setAlertPerm).catch(() => {});
+    try {
+      const raw = localStorage.getItem(getRealtimeInboxKey(currentUser?.id));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        setNotifications(Array.isArray(parsed) ? parsed : []);
+      } else {
+        setNotifications([]);
+      }
+    } catch {
+      setNotifications([]);
+    }
   }, [currentUser?.id]);
+
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    try {
+      localStorage.setItem(getRealtimeInboxKey(currentUser.id), JSON.stringify(notifications.slice(0, 25)));
+    } catch {}
+  }, [notifications, currentUser?.id]);
 
   const handleEnableAlerts = async () => {
     const next = await requestAlertPermission();
@@ -121,53 +149,15 @@ export const Header: React.FC<HeaderProps> = ({
   useEffect(() => {
     const loadQuickData = async () => {
       try {
-        const [students, staff, announcements, leaves] = await Promise.all([
+        const [students, staff] = await Promise.all([
           db.getAll('students').catch(() => []),
-          db.getAll('staff').catch(() => []),
-          db.getAll('announcements').catch(() => []),
-          db.getAll('leaveRequests').catch(() => [])
+          db.getAll('staff').catch(() => [])
         ]);
         setSearchData({ students: students || [], staff: staff || [] });
-
-        const items: NotificationItem[] = [];
-        (announcements || []).slice(-4).reverse().forEach((a: any) => {
-          items.push({
-            id: `anc-${a.id}`,
-            title: a.title || 'School Announcement',
-            subtitle: a.classId || a.class_id || 'All Classes',
-            view: View.COMMUNICATION,
-            type: 'announcement',
-            timestamp: a.createdAt
-          });
-        });
-
-        if (role === UserRole.ADMIN || role === UserRole.FOUNDER || role === UserRole.TEACHER) {
-          (leaves || [])
-            .filter((l: any) => l.status === 'Pending')
-            .slice(0, 3)
-            .forEach((l: any) => {
-              items.push({
-                id: `lv-${l.id}`,
-                title: `Pending Leave: ${l.studentName || l.staffName || 'Member'}`,
-                subtitle: `${l.startDate} to ${l.endDate}`,
-                view: View.LEAVE,
-                type: 'leave',
-                timestamp: l.requestDate
-              });
-            });
-        }
-        setNotifications(prev => {
-          const liveUnread = prev.filter(n => n.unread);
-          const merged = [...liveUnread];
-          for (const it of items) {
-            if (!merged.some(m => m.id === it.id)) merged.push(it);
-          }
-          return merged.slice(0, 20);
-        });
       } catch {}
     };
     loadQuickData();
-  }, [role, showNotifications]);
+  }, [role]);
 
   // Real-Time SSE Notification Stream + Reliable Feed Polling (Android / Serverless)
   useEffect(() => {
@@ -217,7 +207,20 @@ export const Header: React.FC<HeaderProps> = ({
       setNotifications(prev => [newNote, ...prev.filter(n => n.id !== newNote.id && (!fp || n.fingerprint !== fp))].slice(0, 25));
 
       if (notifyDevice) {
-        showToast?.(newNote.title, 'info', newNote.subtitle);
+        const openNote = () => {
+          setNotifications(prev => prev.map(item => item.id === newNote.id ? { ...item, unread: false } : item));
+          if (!allowedViews || allowedViews.includes(newNote.view)) {
+            onNavigate?.(newNote.view);
+            if (newNote.type === 'chat' && newNote.senderId) {
+              setTimeout(() => {
+                window.dispatchEvent(new CustomEvent('jois:open-chat', {
+                  detail: { id: newNote.senderId, name: newNote.senderName || newNote.title, role: newNote.senderRole || 'User' }
+                }));
+              }, 80);
+            }
+          }
+        };
+        showToast?.(newNote.title, 'info', newNote.subtitle, openNote);
         triggerDeviceAlert({
           id: newNote.id,
           fingerprint: fp,
@@ -245,21 +248,9 @@ export const Header: React.FC<HeaderProps> = ({
         const alreadySeeded = hasSeededAlertsForUser(currentUser?.id);
 
         if (!alreadySeeded) {
+          // Baseline existing historical fingerprints silently so ONLY new real-time events notify
           const allFps = items.map((it: any) => it.fingerprint || it.id).filter(Boolean);
           markAlertsSeen(allFps, currentUser?.id);
-          const seedNotes = items.slice(0, 8).map((it: any) => ({
-            ...buildNoteFromPayload(it),
-            unread: it.category === 'chat'
-          }));
-          setNotifications(prev => {
-            const merged = [...prev];
-            for (const sn of seedNotes) {
-              if (!merged.some(m => m.id === sn.id || (sn.fingerprint && m.fingerprint === sn.fingerprint))) {
-                merged.push(sn);
-              }
-            }
-            return merged.slice(0, 25);
-          });
           return;
         }
 
@@ -354,19 +345,23 @@ export const Header: React.FC<HeaderProps> = ({
     let tick = 0;
     feedTimer = setInterval(() => {
       tick += 1;
-      // Poll every 10s when SSE is down (e.g. Vercel serverless / mobile), or every 30s as backup
-      if (!sseConnected || tick % 3 === 0) {
+      // Poll every 15s when SSE is down (protects Hostinger MySQL hourly connection limit), or every 60s backup when SSE is live
+      if (!sseConnected || tick % 4 === 0) {
         pollFeed();
       }
-    }, 10000);
+    }, 15000);
 
     const handleVisibilityOrOnline = () => {
       if (typeof document === 'undefined' || !document.hidden) {
         pollFeed();
       }
     };
+    const handlePushReceived = () => {
+      pollFeed();
+    };
     document.addEventListener('visibilitychange', handleVisibilityOrOnline);
     window.addEventListener('online', handleVisibilityOrOnline);
+    window.addEventListener('jois:push-received', handlePushReceived);
 
     return () => {
       cancelled = true;
@@ -376,6 +371,7 @@ export const Header: React.FC<HeaderProps> = ({
       if (feedTimer) clearInterval(feedTimer);
       document.removeEventListener('visibilitychange', handleVisibilityOrOnline);
       window.removeEventListener('online', handleVisibilityOrOnline);
+      window.removeEventListener('jois:push-received', handlePushReceived);
       controller.abort();
     };
   }, [currentUser?.id, role, isOnline]);
@@ -396,6 +392,10 @@ export const Header: React.FC<HeaderProps> = ({
 
   const markAllNotificationsRead = () => {
     setNotifications(prev => prev.map(n => ({ ...n, unread: false })));
+  };
+
+  const clearAllNotifications = () => {
+    setNotifications([]);
   };
 
   useEffect(() => {
@@ -574,12 +574,10 @@ export const Header: React.FC<HeaderProps> = ({
               className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-xl relative"
             >
               <Bell className="w-5 h-5" />
-              {unreadCount > 0 ? (
+              {unreadCount > 0 && (
                 <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 bg-rose-500 text-white text-[10px] font-black rounded-full border-2 border-white flex items-center justify-center">
                   {unreadCount > 9 ? '9+' : unreadCount}
                 </span>
-              ) : notifications.length > 0 && (
-                <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-blue-500 rounded-full border-2 border-white"></span>
               )}
             </button>
 
@@ -587,11 +585,11 @@ export const Header: React.FC<HeaderProps> = ({
               <div className="absolute right-0 mt-2 w-72 sm:w-80 max-w-[92vw] bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden z-50">
                 <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
                   <div className="flex items-center gap-2">
-                    <span className="text-xs font-black text-slate-800 uppercase tracking-wider">Notifications</span>
+                    <span className="text-xs font-black text-slate-800 uppercase tracking-wider">Live Alerts</span>
                     <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-black uppercase ${
-                      isLiveConnected ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'
+                      isLiveConnected ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-blue-600'
                     }`}>
-                      <span className={`w-1.5 h-1.5 rounded-full ${isLiveConnected ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`} />
+                      <span className={`w-1.5 h-1.5 rounded-full ${isLiveConnected ? 'bg-emerald-500 animate-pulse' : 'bg-blue-500 animate-pulse'}`} />
                       {isLiveConnected ? 'Live' : 'Sync'}
                     </span>
                   </div>
@@ -605,7 +603,15 @@ export const Header: React.FC<HeaderProps> = ({
                         Mark read
                       </button>
                     )}
-                    <span className="text-[10px] font-bold text-slate-400">{notifications.length}</span>
+                    {notifications.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={clearAllNotifications}
+                        className="text-[10px] font-bold text-slate-400 hover:text-rose-600"
+                      >
+                        Clear
+                      </button>
+                    )}
                   </div>
                 </div>
                 <div className="max-h-72 overflow-y-auto divide-y divide-slate-50">
@@ -627,7 +633,10 @@ export const Header: React.FC<HeaderProps> = ({
                     </div>
                   )}
                   {notifications.length === 0 ? (
-                    <div className="p-6 text-center text-xs text-slate-400 font-medium">All caught up!</div>
+                    <div className="p-6 text-center space-y-1">
+                      <p className="text-xs text-slate-500 font-bold">No new real-time alerts</p>
+                      <p className="text-[10px] text-slate-400 font-medium">New live updates will pop up here instantly.</p>
+                    </div>
                   ) : (
                     notifications.map(n => {
                       const iconBadge = (() => {
