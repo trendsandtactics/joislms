@@ -43,6 +43,7 @@ const dbConfig = hasDbConfig
       connectionLimit: process.env.VERCEL ? 3 : 5,
       queueLimit: 0,
       connectTimeout: 7500,
+      dateStrings: true,
       enableKeepAlive: true,
       keepAliveInitialDelay: 10000,
       ...(creds.sslEnabled
@@ -63,6 +64,17 @@ if (dbConfig) {
 
 export let isDbConnected = false;
 export let connectionError = hasDbConfig ? null : 'MISSING_DB_ENV';
+export const schemaCapabilities = new Map();
+
+export function hasTableColumn(tableName, columnName) {
+  const cols = schemaCapabilities.get(String(tableName || '').toLowerCase());
+  if (!cols) return false;
+  return cols.has(String(columnName || '').toLowerCase());
+}
+
+export function hasTable(tableName) {
+  return schemaCapabilities.has(String(tableName || '').toLowerCase());
+}
 
 export function markDbConnected() {
   isDbConnected = true;
@@ -376,6 +388,10 @@ export async function initDb() {
           existingColsByTable.set(tableName, new Set());
         }
         existingColsByTable.get(tableName).add(colName);
+      }
+      schemaCapabilities.clear();
+      for (const [tbl, colSet] of existingColsByTable.entries()) {
+        schemaCapabilities.set(tbl, new Set(colSet));
       }
       schemaInspected = true;
     } catch {

@@ -1,6 +1,11 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { db } from '../services/persistence';
 import { cryptoService } from '../services/cryptoService';
+import {
+  RELATIONSHIP_OPTIONS,
+  isPresetRelationship,
+  validateStudentForm
+} from '../services/validation';
 import { 
   Search, 
   Plus, 
@@ -95,7 +100,7 @@ const DetailItem = ({ label, value, icon: Icon, isSecret }: { label: string; val
 };
 
 // ─── Form Input ───────────────────────────────────────────────────────────────
-const Input = ({ label, required, value, onChange, type = 'text', placeholder, options, readOnly }: any) => {
+const Input = ({ label, required, value, onChange, type = 'text', placeholder, options, readOnly, error }: any) => {
   const [showPwd, setShowPwd] = useState(false);
   const isPassword = type === 'password';
   const isPhone = type === 'tel';
@@ -104,22 +109,21 @@ const Input = ({ label, required, value, onChange, type = 'text', placeholder, o
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     let val = e.target.value;
     if (isPhone) {
-      val = val.replace(/\D/g, '');
-      if (val.length > 10) val = val.slice(0, 10);
+      val = val.replace(/\D/g, '').slice(0, 10);
     }
     onChange(val);
   };
 
   const baseInput = `w-full px-3 py-2 rounded-xl text-sm font-medium outline-none transition-all placeholder:text-[#C8D0DC]`;
   const style = {
-    background: '#F8FAFC',
-    border: '1.5px solid #F0F4F8',
+    background: error ? '#FFF1F2' : '#F8FAFC',
+    border: error ? '1.5px solid #E11D48' : '1.5px solid #F0F4F8',
     color: '#1A2340',
   };
 
   return (
     <div className="space-y-1 w-full">
-      <label className="text-[10px] font-bold uppercase tracking-widest ml-0.5" style={{ color: '#9AA5B4' }}>
+      <label className="text-[10px] font-bold uppercase tracking-widest ml-0.5" style={{ color: error ? '#E11D48' : '#9AA5B4' }}>
         {label} {required && <span style={{ color: '#FF4B8B' }}>*</span>}
       </label>
       <div className="relative">
@@ -128,6 +132,7 @@ const Input = ({ label, required, value, onChange, type = 'text', placeholder, o
             value={value || ''}
             required={required}
             disabled={readOnly}
+            aria-invalid={Boolean(error)}
             onChange={handleChange}
             className={`${baseInput} appearance-none disabled:opacity-70`}
             style={style}
@@ -139,9 +144,11 @@ const Input = ({ label, required, value, onChange, type = 'text', placeholder, o
           <>
             <input
               type={inputType}
+              inputMode={isPhone ? 'numeric' : undefined}
               required={required}
               value={value || ''}
               readOnly={readOnly}
+              aria-invalid={Boolean(error)}
               onChange={handleChange}
               minLength={isPhone ? 10 : undefined}
               maxLength={isPhone ? 10 : undefined}
@@ -157,6 +164,7 @@ const Input = ({ label, required, value, onChange, type = 'text', placeholder, o
           </>
         )}
       </div>
+      {error && <p role="alert" className="text-[11px] font-bold text-rose-600 ml-0.5">{error}</p>}
     </div>
   );
 };
@@ -175,6 +183,9 @@ export const Students: React.FC<StudentsProps> = ({ role, showToast, initialFilt
   const [attendanceLogs, setAttendanceLogs] = useState<AttendanceLog[]>([]);
   const [showSaveConfirm, setShowSaveConfirm] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [formErrors, setFormErrors] = useState<Record<string, string>>({});
+  const [relationshipChoice, setRelationshipChoice] = useState<string>('');
+  const [customRelationship, setCustomRelationship] = useState<string>('');
 
   const isAdmin = role === UserRole.ADMIN;
 
@@ -221,7 +232,7 @@ export const Students: React.FC<StudentsProps> = ({ role, showToast, initialFilt
   const initialFormData: Partial<Student> = {
     firstName: '', middleName: '', lastName: '', gender: '', dob: '', bloodGroup: 'O+',
     motherName: '', fatherName: '', fatherEmail: '',
-    parentPhone: '', parentEmail: '', address: '',
+    username: '', parentPhone: '', parentEmail: '', address: '',
     program: '' as any,
     dateOfJoining: new Date().toISOString().split('T')[0], offer: 'Regular',
     feesStatus: 'Pending', busRoute: 'Self Pickup', image: '',
@@ -231,48 +242,96 @@ export const Students: React.FC<StudentsProps> = ({ role, showToast, initialFilt
 
   const [formData, setFormData] = useState<Partial<Student>>(initialFormData);
 
-  const handleFormSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isEditing) setShowSaveConfirm(true);
-    else executeSave();
+  const openCreateStudent = () => {
+    setFormData({ ...initialFormData, password: generatePassword() });
+    setFormErrors({});
+    setRelationshipChoice('');
+    setCustomRelationship('');
+    setIsEditing(false);
+    setShowFormModal(true);
   };
 
-  const executeSave = async () => {
+  const openEditStudent = (student: Student) => {
+    const existingRel = student.emergencyContact?.relationship || '';
+    setFormData({ ...student, username: student.username || student.parentId || student.id, password: '' });
+    setFormErrors({});
+    if (isPresetRelationship(existingRel)) {
+      setRelationshipChoice(existingRel);
+      setCustomRelationship('');
+    } else if (existingRel) {
+      setRelationshipChoice('Other');
+      setCustomRelationship(existingRel);
+    } else {
+      setRelationshipChoice('');
+      setCustomRelationship('');
+    }
+    setIsEditing(true);
+    setShowFormModal(true);
+    setSelectedStudent(null);
+  };
+
+  const handleFormSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const resolvedRel = relationshipChoice === 'Other' ? customRelationship.trim() : relationshipChoice;
+    const candidate = {
+      ...formData,
+      emergencyContact: {
+        ...(formData.emergencyContact || { name: '', phone: '' }),
+        relationship: resolvedRel
+      }
+    };
+    const { valid, errors } = validateStudentForm(candidate, isEditing);
+    if (!valid) {
+      setFormErrors(errors);
+      const firstErr = Object.values(errors)[0];
+      showToast?.('Missing or Invalid Fields', 'error', firstErr);
+      return;
+    }
+    setFormErrors({});
+    setFormData(candidate);
+    if (isEditing) setShowSaveConfirm(true);
+    else executeSave(candidate);
+  };
+
+  const executeSave = async (overridePayload?: Partial<Student>) => {
+    const activeData = overridePayload || formData;
     setSaving(true);
     setShowSaveConfirm(false);
     try {
-      const fullName = `${formData.firstName || ''} ${formData.middleName ? formData.middleName + ' ' : ''}${formData.lastName || ''}`.replace(/\s+/g, ' ').trim();
-      const payload = { ...formData, name: fullName };
+      const fullName = `${activeData.firstName || ''} ${activeData.middleName ? activeData.middleName + ' ' : ''}${activeData.lastName || ''}`.replace(/\s+/g, ' ').trim();
+      const payload = { ...activeData, name: fullName };
 
-      if (isEditing && formData.id) {
-        await db.update('students', formData.id, payload);
-        setStudents(prev => prev.map(s => s.id === formData.id ? { ...s, ...payload } as Student : s));
+      if (isEditing && activeData.id) {
+        await db.update('students', activeData.id, payload);
+        setStudents(prev => prev.map(s => s.id === activeData.id ? { ...s, ...payload } as Student : s));
         showToast?.('Profile Updated', 'success', `${fullName}'s record has been saved.`);
       } else {
-        const pCode = formData.program === 'Little Seeds' ? 'LS' :
-                      formData.program === 'Curiosity Cubs' ? 'CC' :
-                      formData.program === 'Odyssey Owls' ? 'OO' :
-                      formData.program === 'Future Makers' ? 'FM' : 'GEN';
-        const count = students.filter(s => s.program === formData.program).length + 1;
+        const pCode = activeData.program === 'Little Seeds' ? 'LS' :
+                      activeData.program === 'Curiosity Cubs' ? 'CC' :
+                      activeData.program === 'Odyssey Owls' ? 'OO' :
+                      activeData.program === 'Future Makers' ? 'FM' : 'GEN';
+        const count = students.filter(s => s.program === activeData.program).length + 1;
         const studentId = `JS-${pCode}${count.toString().padStart(2, '0')}`;
+        const parentId = `PAR-${studentId}`;
         const newStudent: Student = {
           ...payload as any,
           id: studentId,
-          image: formData.image || `https://api.dicebear.com/7.x/avataaars/svg?seed=${studentId}`,
-          attendance: 100,
-          parentId: `PAR-${studentId}`,
+          username: (activeData.username || '').trim() || parentId,
+          image: activeData.image || `https://api.dicebear.com/7.x/avataaars/svg?seed=${studentId}`,
+          attendance: null,
+          parentId,
         };
         await db.create('students', newStudent);
         setStudents(prev => {
           const exists = prev.some(s => s.id === newStudent.id);
           return exists ? prev.map(s => s.id === newStudent.id ? newStudent : s) : [newStudent, ...prev];
         });
-        showToast?.('Student Enrolled', 'success', `${fullName} is now in the directory. Initial password generated (share securely).`);
+        showToast?.('Student Enrolled', 'success', `${fullName} is now in the directory. Portal username: ${newStudent.username}`);
       }
       setShowFormModal(false);
       loadData();
-    } catch (e) {
-      showToast?.('Error', 'error', 'Failed to save student data.');
+    } catch (e: any) {
+      showToast?.('Error', 'error', e?.message || 'Failed to save student data.');
     } finally {
       setSaving(false);
     }
@@ -361,7 +420,7 @@ export const Students: React.FC<StudentsProps> = ({ role, showToast, initialFilt
             </div>
             {isAdmin && (
               <button
-                onClick={() => { setFormData(initialFormData); setIsEditing(false); setShowFormModal(true); }}
+                onClick={openCreateStudent}
                 className="md:hidden flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[11px] font-bold uppercase tracking-wider transition-all active:scale-95 shrink-0 text-white"
                 style={{ background: '#1A2340' }}
               >
@@ -385,7 +444,7 @@ export const Students: React.FC<StudentsProps> = ({ role, showToast, initialFilt
             </div>
             {isAdmin && (
               <button
-                onClick={() => { setFormData(initialFormData); setIsEditing(false); setShowFormModal(true); }}
+                onClick={openCreateStudent}
                 className="hidden md:flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider transition-all active:scale-95 shrink-0 text-white"
                 style={{ background: '#1A2340' }}
               >
@@ -609,8 +668,9 @@ export const Students: React.FC<StudentsProps> = ({ role, showToast, initialFilt
                     <Lock className="w-3 h-3" /> Account Access
                   </h4>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-                    <DetailItem label="Portal Username"   value={selectedStudent.parentPhone}               icon={Phone} />
-                    <DetailItem label="Portal Password"   value={selectedStudent.hasPassword ? 'Protected (Hashed)' : 'Not Set'}     icon={Key} />
+                    <DetailItem label="Portal Username"   value={selectedStudent.username || selectedStudent.parentId || selectedStudent.id} icon={User}  />
+                    <DetailItem label="Registered Phone"  value={selectedStudent.parentPhone}                                                   icon={Phone} />
+                    <DetailItem label="Portal Password"   value={selectedStudent.hasPassword ? 'Protected (Hashed)' : 'Not Set'}                icon={Key}   />
                   </div>
                 </section>
 
@@ -648,7 +708,7 @@ export const Students: React.FC<StudentsProps> = ({ role, showToast, initialFilt
                 </button>
                 {isAdmin && (
                   <button
-                    onClick={() => { setFormData({ ...selectedStudent, password: '' }); setIsEditing(true); setShowFormModal(true); setSelectedStudent(null); }}
+                    onClick={() => openEditStudent(selectedStudent)}
                     className="flex items-center gap-2 px-5 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider transition-all active:scale-95 text-white"
                     style={{ background: '#1A2340' }}
                   >
@@ -697,7 +757,7 @@ export const Students: React.FC<StudentsProps> = ({ role, showToast, initialFilt
               </div>
             </div>
 
-            <form onSubmit={handleFormSubmit} className="flex-1 overflow-y-auto p-6 space-y-10 scroll-smooth [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:bg-slate-200 [&::-webkit-scrollbar-thumb]:rounded-full">
+            <form id="student-enroll-form" noValidate onSubmit={handleFormSubmit} className="flex-1 overflow-y-auto p-6 space-y-10 scroll-smooth [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:bg-slate-200 [&::-webkit-scrollbar-thumb]:rounded-full">
 
               {/* Section: Student Profile */}
               <section id="section-basic" className="space-y-4 pt-2">
@@ -728,15 +788,15 @@ export const Students: React.FC<StudentsProps> = ({ role, showToast, initialFilt
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <Input label="First Name"  required value={formData.firstName}  onChange={(v: string) => setFormData({ ...formData, firstName: v })} />
+                  <Input label="First Name"  required error={formErrors.firstName} value={formData.firstName}  onChange={(v: string) => setFormData({ ...formData, firstName: v })} />
                   <Input label="Middle Name"          value={formData.middleName}  onChange={(v: string) => setFormData({ ...formData, middleName: v })} />
-                  <Input label="Last Name"   required value={formData.lastName}   onChange={(v: string) => setFormData({ ...formData, lastName: v })} />
+                  <Input label="Last Name"   required error={formErrors.lastName} value={formData.lastName}   onChange={(v: string) => setFormData({ ...formData, lastName: v })} />
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-                  <Input label="Gender"        options={GENDERS}       required  value={formData.gender}      onChange={(v: string) => setFormData({ ...formData, gender: v })} />
-                  <Input label="Date of Birth" type="date" required value={formData.dob}         onChange={(v: string) => setFormData({ ...formData, dob: v })} />
+                  <Input label="Gender"        options={GENDERS}       required error={formErrors.gender} value={formData.gender}      onChange={(v: string) => setFormData({ ...formData, gender: v })} />
+                  <Input label="Date of Birth" type="date" required error={formErrors.dob} value={formData.dob}         onChange={(v: string) => setFormData({ ...formData, dob: v })} />
                   <Input label="Blood Group"   options={BLOOD_GROUPS}             value={formData.bloodGroup} onChange={(v: string) => setFormData({ ...formData, bloodGroup: v })} />
-                  <Input label="Program"       options={PROGRAMS}      required  value={formData.program}    onChange={(v: string) => setFormData({ ...formData, program: v as any })} />
+                  <Input label="Program"       options={PROGRAMS}      required error={formErrors.program} value={formData.program}    onChange={(v: string) => setFormData({ ...formData, program: v as any })} />
                 </div>
               </section>
 
@@ -749,13 +809,12 @@ export const Students: React.FC<StudentsProps> = ({ role, showToast, initialFilt
                   <h4 className="text-[10px] font-bold uppercase tracking-widest" style={{ color: '#1A2340' }}>Access Credentials</h4>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <Input label={isEditing ? "Reset Password (Optional)" : "Generated Password"} required={!isEditing} value={formData.password || ''} onChange={(v: string) => setFormData({ ...formData, password: v })} type="password" />
-                  <div className="flex flex-col justify-end">
-                    <p className="text-[9px] font-bold uppercase tracking-wider p-3 rounded-xl" style={{ background: '#F8FAFC', border: '1.5px solid #F0F4F8', color: '#9AA5B4' }}>
-                      Parents use their phone number as username and this password to access the portal.
-                    </p>
-                  </div>
+                  <Input label="Portal Username (auto if blank)" placeholder="e.g. par.aarav01 (not phone)" error={formErrors.username} value={formData.username || ''} onChange={(v: string) => setFormData({ ...formData, username: v })} />
+                  <Input label={isEditing ? "Reset Password (Optional)" : "Generated Password"} required={!isEditing} error={formErrors.password} value={formData.password || ''} onChange={(v: string) => setFormData({ ...formData, password: v })} type="password" />
                 </div>
+                <p className="text-[10px] font-bold uppercase tracking-wider p-3 rounded-xl" style={{ background: '#F8FAFC', border: '1.5px solid #F0F4F8', color: '#64748B' }}>
+                  Portal Username is kept separate from the mobile number. Parents may sign in with their Portal Username (or Parent ID) or registered 10-digit phone number.
+                </p>
               </section>
 
               {/* Section: Parent Info */}
@@ -769,17 +828,17 @@ export const Students: React.FC<StudentsProps> = ({ role, showToast, initialFilt
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-3 p-4 rounded-2xl" style={{ background: '#F8FAFC', border: '1.5px solid #F0F4F8' }}>
                     <p className="text-[9px] font-black uppercase tracking-widest" style={{ color: '#9AA5B4' }}>Mother's Details (Primary)</p>
-                    <Input label="Mother's Name"           required value={formData.motherName}  onChange={(v: string) => setFormData({ ...formData, motherName: v })} />
-                    <Input label="Mother's Phone (Primary)" type="tel"   required value={formData.parentPhone} onChange={(v: string) => setFormData({ ...formData, parentPhone: v })} />
-                    <Input label="Mother's Email (Primary)" type="email" required value={formData.parentEmail} onChange={(v: string) => setFormData({ ...formData, parentEmail: v })} />
+                    <Input label="Mother's Name"            required error={formErrors.motherName} value={formData.motherName}  onChange={(v: string) => setFormData({ ...formData, motherName: v })} />
+                    <Input label="Mother's Phone (10 digits)" type="tel" required error={formErrors.parentPhone} value={formData.parentPhone} onChange={(v: string) => setFormData({ ...formData, parentPhone: v })} placeholder="10-digit mobile number" />
+                    <Input label="Mother's Email (Primary)" type="email" required error={formErrors.parentEmail} value={formData.parentEmail} onChange={(v: string) => setFormData({ ...formData, parentEmail: v })} />
                   </div>
                   <div className="space-y-3 p-4 rounded-2xl" style={{ background: '#F8FAFC', border: '1.5px solid #F0F4F8' }}>
                     <p className="text-[9px] font-black uppercase tracking-widest" style={{ color: '#9AA5B4' }}>Father's Details</p>
-                    <Input label="Father's Name"  required value={formData.fatherName}  onChange={(v: string) => setFormData({ ...formData, fatherName: v })} />
-                    <Input label="Father's Email" type="email" value={formData.fatherEmail} onChange={(v: string) => setFormData({ ...formData, fatherEmail: v })} />
+                    <Input label="Father's Name"  required error={formErrors.fatherName} value={formData.fatherName}  onChange={(v: string) => setFormData({ ...formData, fatherName: v })} />
+                    <Input label="Father's Email" type="email" error={formErrors.fatherEmail} value={formData.fatherEmail} onChange={(v: string) => setFormData({ ...formData, fatherEmail: v })} />
                   </div>
                 </div>
-                <Input label="Residential Address" required value={formData.address} onChange={(v: string) => setFormData({ ...formData, address: v })} placeholder="Full residential address" />
+                <Input label="Residential Address" required error={formErrors.address} value={formData.address} onChange={(v: string) => setFormData({ ...formData, address: v })} placeholder="Full residential address" />
               </section>
 
               {/* Section: Emergency & Admin */}
@@ -791,14 +850,42 @@ export const Students: React.FC<StudentsProps> = ({ role, showToast, initialFilt
                   <h4 className="text-[10px] font-bold uppercase tracking-widest" style={{ color: '#1A2340' }}>Emergency & Administration</h4>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <Input label="Emergency Contact Name" required value={formData.emergencyContact?.name}         onChange={(v: string) => setFormData({ ...formData, emergencyContact: { ...formData.emergencyContact!, name: v } })} />
-                  <Input label="Relationship"           required value={formData.emergencyContact?.relationship} onChange={(v: string) => setFormData({ ...formData, emergencyContact: { ...formData.emergencyContact!, relationship: v } })} />
-                  <Input label="Emergency Phone"  type="tel" required value={formData.emergencyContact?.phone}   onChange={(v: string) => setFormData({ ...formData, emergencyContact: { ...formData.emergencyContact!, phone: v } })} />
+                  <Input label="Emergency Contact Name" required error={formErrors['emergencyContact.name']} value={formData.emergencyContact?.name} onChange={(v: string) => setFormData({ ...formData, emergencyContact: { ...formData.emergencyContact!, name: v } })} />
+                  <Input
+                    label="Relationship"
+                    options={[...RELATIONSHIP_OPTIONS]}
+                    required
+                    error={formErrors['emergencyContact.relationship']}
+                    value={relationshipChoice}
+                    onChange={(v: string) => {
+                      setRelationshipChoice(v);
+                      if (v !== 'Other') {
+                        setCustomRelationship('');
+                        setFormData({ ...formData, emergencyContact: { ...formData.emergencyContact!, relationship: v } });
+                      } else {
+                        setFormData({ ...formData, emergencyContact: { ...formData.emergencyContact!, relationship: customRelationship } });
+                      }
+                    }}
+                  />
+                  <Input label="Emergency Phone (10 digits)" type="tel" required error={formErrors['emergencyContact.phone']} value={formData.emergencyContact?.phone} onChange={(v: string) => setFormData({ ...formData, emergencyContact: { ...formData.emergencyContact!, phone: v } })} placeholder="10-digit mobile number" />
                 </div>
+                {relationshipChoice === 'Other' && (
+                  <Input
+                    label="Specify Relationship"
+                    required
+                    placeholder="e.g. Uncle, Aunt, Family Friend"
+                    error={formErrors['emergencyContact.relationship']}
+                    value={customRelationship}
+                    onChange={(v: string) => {
+                      setCustomRelationship(v);
+                      setFormData({ ...formData, emergencyContact: { ...formData.emergencyContact!, relationship: v } });
+                    }}
+                  />
+                )}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-1">
-                  <Input label="Bus Route / Pickup" required value={formData.busRoute}       onChange={(v: string) => setFormData({ ...formData, busRoute: v })} />
-                  <Input label="Joining Date" type="date" required value={formData.dateOfJoining} onChange={(v: string) => setFormData({ ...formData, dateOfJoining: v })} />
-                  <Input label="Offer Applied" options={OFFERS} value={formData.offer}       onChange={(v: string) => setFormData({ ...formData, offer: v as any })} />
+                  <Input label="Bus Route / Pickup" required error={formErrors.busRoute} value={formData.busRoute} onChange={(v: string) => setFormData({ ...formData, busRoute: v })} />
+                  <Input label="Joining Date" type="date" required error={formErrors.dateOfJoining} value={formData.dateOfJoining} onChange={(v: string) => setFormData({ ...formData, dateOfJoining: v })} />
+                  <Input label="Offer Applied" options={OFFERS} value={formData.offer} onChange={(v: string) => setFormData({ ...formData, offer: v as any })} />
                 </div>
               </section>
 
@@ -823,7 +910,7 @@ export const Students: React.FC<StudentsProps> = ({ role, showToast, initialFilt
               </button>
               <button
                 type="submit"
-                onClick={handleFormSubmit}
+                form="student-enroll-form"
                 disabled={saving}
                 className="flex items-center gap-2 px-6 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider transition-all active:scale-95 disabled:opacity-50 text-white"
                 style={{ background: '#1A2340' }}
@@ -851,7 +938,7 @@ export const Students: React.FC<StudentsProps> = ({ role, showToast, initialFilt
               <button onClick={() => setShowSaveConfirm(false)} className="flex-1 px-4 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider transition-all hover:opacity-70" style={{ border: '1.5px solid #F0F4F8', color: '#9AA5B4' }}>
                 Cancel
               </button>
-              <button onClick={executeSave} disabled={saving} className="flex-1 px-4 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider transition-all active:scale-95 text-white" style={{ background: '#3BB5F0' }}>
+              <button onClick={() => executeSave()} disabled={saving} className="flex-1 px-4 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider transition-all active:scale-95 text-white" style={{ background: '#3BB5F0' }}>
                 Confirm
               </button>
             </div>

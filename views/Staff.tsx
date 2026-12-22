@@ -2,6 +2,11 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { db } from '../services/persistence';
 import { schoolService } from '../services/schoolService';
 import { cryptoService } from '../services/cryptoService';
+import {
+  RELATIONSHIP_OPTIONS,
+  isPresetRelationship,
+  validateStaffForm
+} from '../services/validation';
 import { 
   Search, 
   Plus, 
@@ -90,41 +95,55 @@ const DetailItem = ({ label, value, icon: Icon, isSecret }: { label: string, val
   );
 };
 
-const Input = ({ label, required, value, onChange, type = "text", placeholder, options, readOnly }: any) => {
+const Input = ({ label, required, value, onChange, type = "text", placeholder, options, readOnly, error }: any) => {
   const [showPwd, setShowPwd] = useState(false);
   const isPassword = type === 'password';
+  const isPhone = type === 'tel';
   const inputType = isPassword && showPwd ? 'text' : type;
+
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+    let val = e.target.value;
+    if (isPhone) {
+      val = val.replace(/\D/g, '').slice(0, 10);
+    }
+    onChange(val);
+  };
 
   return (
     <div className="space-y-1 w-full">
-      <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest ml-0.5">
+      <label className={`text-[10px] font-bold uppercase tracking-widest ml-0.5 ${error ? 'text-rose-600' : 'text-slate-500'}`}>
         {label} {required && <span className="text-rose-500">*</span>}
       </label>
       <div className="relative">
         {options ? (
-          <select 
-            value={value || ''} 
+          <select
+            value={value || ''}
             required={required}
             disabled={readOnly}
-            onChange={e => onChange(e.target.value)}
-            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm font-medium text-slate-900 outline-none focus:border-blue-500 focus:bg-white transition-all shadow-sm appearance-none disabled:opacity-70"
+            aria-invalid={Boolean(error)}
+            onChange={handleChange}
+            className={`w-full px-3 py-2 border rounded-lg text-sm font-medium text-slate-900 outline-none focus:border-blue-500 focus:bg-white transition-all shadow-sm appearance-none disabled:opacity-70 ${error ? 'bg-rose-50 border-rose-500' : 'bg-slate-50 border-slate-200'}`}
           >
             <option value="" disabled>Select {label}</option>
             {options.map((opt: string) => <option key={opt} value={opt}>{opt}</option>)}
           </select>
         ) : (
           <>
-            <input 
-              type={inputType} 
-              required={required} 
-              value={value || ''} 
+            <input
+              type={inputType}
+              inputMode={isPhone ? 'numeric' : undefined}
+              required={required}
+              minLength={isPhone ? 10 : undefined}
+              maxLength={isPhone ? 10 : undefined}
+              value={value || ''}
               readOnly={readOnly}
-              onChange={e => onChange(e.target.value)} 
-              className={`w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm font-medium text-slate-900 outline-none focus:border-blue-500 focus:bg-white transition-all placeholder:text-slate-300 shadow-sm read-only:opacity-70 ${isPassword ? 'pr-10' : ''}`} 
+              aria-invalid={Boolean(error)}
+              onChange={handleChange}
+              className={`w-full px-3 py-2 border rounded-lg text-sm font-medium text-slate-900 outline-none focus:border-blue-500 focus:bg-white transition-all placeholder:text-slate-300 shadow-sm read-only:opacity-70 ${error ? 'bg-rose-50 border-rose-500' : 'bg-slate-50 border-slate-200'} ${isPassword ? 'pr-10' : ''}`}
               placeholder={placeholder || `Enter ${label}`}
             />
             {isPassword && value && (
-              <button 
+              <button
                 type="button"
                 onClick={() => setShowPwd(!showPwd)}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
@@ -135,6 +154,7 @@ const Input = ({ label, required, value, onChange, type = "text", placeholder, o
           </>
         )}
       </div>
+      {error && <p role="alert" className="text-[11px] font-bold text-rose-600 ml-0.5">{error}</p>}
     </div>
   );
 };
@@ -149,6 +169,9 @@ export const Staff: React.FC<StaffProps> = ({ role, showToast }) => {
   const [isEditing, setIsEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [formErrors, setFormErrors] = useState<Record<string, string>>({});
+  const [relationshipChoice, setRelationshipChoice] = useState<string>('');
+  const [customRelationship, setCustomRelationship] = useState<string>('');
   const [isUploading, setIsUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -160,14 +183,42 @@ export const Staff: React.FC<StaffProps> = ({ role, showToast }) => {
   };
 
   const initialFormData: any = {
-    firstName: '', middleName: '', lastName: '', phone: '', aadhaarNumber: '', email: '',
+    firstName: '', middleName: '', lastName: '', username: '', phone: '', aadhaarNumber: '', email: '',
     dateOfJoining: new Date().toISOString().split('T')[0],
-    classAssigned: 'Little Seeds', maritalStatus: 'Unmarried', status: 'Active', role: 'Teacher', 
+    classAssigned: 'Little Seeds', maritalStatus: 'Unmarried', status: 'Active', role: 'Teacher',
     image: '', emergencyContact: { firstName: '', lastName: '', relationship: '', phone: '' },
-    password: generatePassword() // Auto-generate on creation
+    password: generatePassword()
   };
 
   const [formData, setFormData] = useState<any>(initialFormData);
+
+  const openCreateStaff = () => {
+    setFormData({ ...initialFormData, password: generatePassword() });
+    setFormErrors({});
+    setRelationshipChoice('');
+    setCustomRelationship('');
+    setIsEditing(false);
+    setShowFormModal(true);
+  };
+
+  const openEditStaff = (staff: StaffType) => {
+    const existingRel = staff.emergencyContact?.relationship || '';
+    setFormData({ ...staff, username: staff.username || staff.id, password: '' });
+    setFormErrors({});
+    if (isPresetRelationship(existingRel)) {
+      setRelationshipChoice(existingRel);
+      setCustomRelationship('');
+    } else if (existingRel) {
+      setRelationshipChoice('Other');
+      setCustomRelationship(existingRel);
+    } else {
+      setRelationshipChoice('');
+      setCustomRelationship('');
+    }
+    setIsEditing(true);
+    setShowFormModal(true);
+    setSelectedStaff(null);
+  };
 
   const loadData = async () => {
     setLoading(true);
@@ -202,39 +253,56 @@ export const Staff: React.FC<StaffProps> = ({ role, showToast }) => {
 
   const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const resolvedRel = relationshipChoice === 'Other' ? customRelationship.trim() : relationshipChoice;
+    const candidate = {
+      ...formData,
+      emergencyContact: {
+        ...(formData.emergencyContact || {}),
+        relationship: resolvedRel
+      }
+    };
+    const { valid, errors } = validateStaffForm(candidate, isEditing);
+    if (!valid) {
+      setFormErrors(errors);
+      const firstErr = Object.values(errors)[0];
+      showToast?.('Missing or Invalid Staff Details', 'error', firstErr);
+      return;
+    }
+    setFormErrors({});
     setSaving(true);
     try {
-      const fullName = `${formData.firstName || ''} ${formData.middleName ? formData.middleName + ' ' : ''}${formData.lastName || ''}`.replace(/\s+/g, ' ').trim();
-      
+      const fullName = `${candidate.firstName || ''} ${candidate.middleName ? candidate.middleName + ' ' : ''}${candidate.lastName || ''}`.replace(/\s+/g, ' ').trim();
+
       const payload = {
-        ...formData,
+        ...candidate,
         name: fullName,
       };
 
-      if (isEditing && formData.id) {
-        await db.update('staff', formData.id, payload);
+      if (isEditing && candidate.id) {
+        await db.update('staff', candidate.id, payload);
         showToast?.("Staff Profile Updated", "success", `${fullName}'s record saved.`);
       } else {
-        const pCode = formData.classAssigned === 'Little Seeds' ? 'LS' : 
-                      formData.classAssigned === 'Curiosity Cubs' ? 'CC' :
-                      formData.classAssigned === 'Odyssey Owls' ? 'OO' :
-                      formData.classAssigned === 'Future Makers' ? 'FM' : 'GEN';
-        
-        const count = staffList.filter(s => s.classAssigned === formData.classAssigned).length + 1;
+        const pCode = candidate.classAssigned === 'Little Seeds' ? 'LS' :
+                      candidate.classAssigned === 'Curiosity Cubs' ? 'CC' :
+                      candidate.classAssigned === 'Odyssey Owls' ? 'OO' :
+                      candidate.classAssigned === 'Future Makers' ? 'FM' : 'GEN';
+
+        const count = staffList.filter(s => s.classAssigned === candidate.classAssigned).length + 1;
         const staffId = `EMP-${pCode}${count.toString().padStart(2, '0')}`;
 
         const newStaff: StaffType = {
           ...payload as any,
           id: staffId,
-          image: formData.image || `https://api.dicebear.com/7.x/avataaars/svg?seed=${staffId}`,
+          username: (candidate.username || '').trim() || staffId,
+          image: candidate.image || `https://api.dicebear.com/7.x/avataaars/svg?seed=${staffId}`,
         };
         await db.create('staff', newStaff);
-        showToast?.("New Staff Registered", "success", `${fullName} added to system. Initial password generated (share securely).`);
+        showToast?.("New Staff Registered", "success", `${fullName} added. Portal username: ${newStaff.username}`);
       }
       setShowFormModal(false);
       loadData();
-    } catch (e) {
-      showToast?.("Error", "error", "Failed to save staff data.");
+    } catch (e: any) {
+      showToast?.("Error", "error", e?.message || "Failed to save staff data.");
     } finally {
       setSaving(false);
     }
@@ -284,7 +352,7 @@ export const Staff: React.FC<StaffProps> = ({ role, showToast }) => {
             </div>
             {isAdmin && (
               <button 
-                onClick={() => { setFormData(initialFormData); setIsEditing(false); setShowFormModal(true); }}
+                onClick={openCreateStaff}
                 className="md:hidden bg-slate-900 text-white px-3.5 py-2 rounded-xl text-[11px] font-bold uppercase tracking-wider shadow-sm flex items-center gap-1.5"
               >
                 <Plus className="w-3.5 h-3.5" /> Add
@@ -305,7 +373,7 @@ export const Staff: React.FC<StaffProps> = ({ role, showToast }) => {
             </div>
             {isAdmin && (
               <button 
-                onClick={() => { setFormData(initialFormData); setIsEditing(false); setShowFormModal(true); }}
+                onClick={openCreateStaff}
                 className="hidden md:flex bg-slate-900 text-white px-4 py-2 rounded-xl text-xs font-bold uppercase tracking-wider shadow-sm items-center justify-center gap-1.5 hover:bg-black transition-all active:scale-95 shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" /> <span>Add Staff</span>
@@ -476,7 +544,8 @@ export const Staff: React.FC<StaffProps> = ({ role, showToast }) => {
                    <Lock className="w-3 h-3" /> Portal Access
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-12 gap-y-6">
-                   <DetailItem label="Username (Phone)" value={selectedStaff.phone} icon={Phone} />
+                   <DetailItem label="Portal Username" value={selectedStaff.username || selectedStaff.id} icon={User} />
+                   <DetailItem label="Registered Phone" value={selectedStaff.phone} icon={Phone} />
                    <DetailItem label="Portal Password" value={selectedStaff.hasPassword ? 'Protected (Hashed)' : 'Not Set'} icon={Key} />
                 </div>
               </section>
@@ -509,7 +578,7 @@ export const Staff: React.FC<StaffProps> = ({ role, showToast }) => {
             <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex justify-end gap-2 shrink-0">
                <button onClick={() => setSelectedStaff(null)} className="px-4 py-2 text-[10px] font-bold uppercase text-slate-400 hover:text-slate-700 transition-colors">Close View</button>
                {isAdmin && (
-                  <button onClick={() => { setFormData({ ...selectedStaff, password: '' }); setIsEditing(true); setShowFormModal(true); setSelectedStaff(null); }} className="bg-slate-900 text-white px-5 py-2 rounded-lg text-[10px] font-bold uppercase tracking-wider shadow-sm flex items-center justify-center gap-2 hover:bg-black transition-all active:scale-95">
+                  <button onClick={() => openEditStaff(selectedStaff)} className="bg-slate-900 text-white px-5 py-2 rounded-lg text-[10px] font-bold uppercase tracking-wider shadow-sm flex items-center justify-center gap-2 hover:bg-black transition-all active:scale-95">
                     <Edit className="w-3.5 h-3.5" /> Edit Profile
                   </button>
                )}
@@ -526,7 +595,7 @@ export const Staff: React.FC<StaffProps> = ({ role, showToast }) => {
               <h3 className="text-xs font-bold text-slate-900 uppercase tracking-widest">{isEditing ? 'Modify Staff Profile' : 'Register New Staff'}</h3>
               <button onClick={() => setShowFormModal(false)} className="p-1.5 text-slate-400 hover:text-slate-900 transition-all"><X className="w-4 h-4" /></button>
             </div>
-            <form onSubmit={handleFormSubmit} className="flex-1 overflow-y-auto p-6 space-y-10 bg-white [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:bg-slate-200 [&::-webkit-scrollbar-thumb]:rounded-full hover:[&::-webkit-scrollbar-thumb]:bg-slate-300">
+            <form id="staff-register-form" noValidate onSubmit={handleFormSubmit} className="flex-1 overflow-y-auto p-6 space-y-10 bg-white [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:bg-slate-200 [&::-webkit-scrollbar-thumb]:rounded-full hover:[&::-webkit-scrollbar-thumb]:bg-slate-300">
                {/* Profile Image Upload */}
                <div className="flex items-center gap-5">
                   <div className="relative w-20 h-20 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-center overflow-hidden group shrink-0">
@@ -557,14 +626,14 @@ export const Staff: React.FC<StaffProps> = ({ role, showToast }) => {
                     <h4 className="text-[10px] font-bold text-slate-900 uppercase tracking-widest">Professional Record</h4>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <Input label="First Name" required value={formData.firstName} onChange={(v: string) => setFormData({...formData, firstName: v})} />
+                    <Input label="First Name" required error={formErrors.firstName} value={formData.firstName} onChange={(v: string) => setFormData({...formData, firstName: v})} />
                     <Input label="Middle Name" value={formData.middleName} onChange={(v: string) => setFormData({...formData, middleName: v})} />
-                    <Input label="Last Name" required value={formData.lastName} onChange={(v: string) => setFormData({...formData, lastName: v})} />
+                    <Input label="Last Name" required error={formErrors.lastName} value={formData.lastName} onChange={(v: string) => setFormData({...formData, lastName: v})} />
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
-                    <Input label="Role" options={ROLES} required value={formData.role} onChange={(v: string) => setFormData({...formData, role: v as any})} />
+                    <Input label="Role" options={ROLES} required error={formErrors.role} value={formData.role} onChange={(v: string) => setFormData({...formData, role: v as any})} />
                     <Input label="Class Assignment" options={PROGRAMS} value={formData.classAssigned} onChange={(v: string) => setFormData({...formData, classAssigned: v})} />
-                    <Input label="Joining Date" type="date" required value={formData.dateOfJoining} onChange={(v: string) => setFormData({...formData, dateOfJoining: v})} />
+                    <Input label="Joining Date" type="date" required error={formErrors.dateOfJoining} value={formData.dateOfJoining} onChange={(v: string) => setFormData({...formData, dateOfJoining: v})} />
                   </div>
                </section>
 
@@ -575,11 +644,10 @@ export const Staff: React.FC<StaffProps> = ({ role, showToast }) => {
                     <h4 className="text-[10px] font-bold text-slate-900 uppercase tracking-widest">Access Credentials</h4>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <Input label={isEditing ? "Reset Password (Optional)" : "Generated Password"} required={!isEditing} value={formData.password || ''} onChange={(v: string) => setFormData({...formData, password: v})} type="password" />
-                    <div className="flex flex-col justify-end">
-                       <p className="text-[9px] text-slate-400 font-bold uppercase p-2 bg-slate-50 rounded-lg border border-slate-100">Staff use their phone number as username and this password to access the teacher portal.</p>
-                    </div>
+                    <Input label="Portal Username (auto if blank)" placeholder="e.g. emp.priya01 (not phone)" error={formErrors.username} value={formData.username || ''} onChange={(v: string) => setFormData({...formData, username: v})} />
+                    <Input label={isEditing ? "Reset Password (Optional)" : "Generated Password"} required={!isEditing} error={formErrors.password} value={formData.password || ''} onChange={(v: string) => setFormData({...formData, password: v})} type="password" />
                   </div>
+                  <p className="text-[10px] text-slate-500 font-bold uppercase p-2.5 bg-slate-50 rounded-lg border border-slate-100">Portal Username is stored separately from the mobile number. Staff may sign in with their Portal Username (or Employee ID) or registered 10-digit phone number.</p>
                </section>
 
                {/* Section 2: Personal & Contact */}
@@ -589,9 +657,9 @@ export const Staff: React.FC<StaffProps> = ({ role, showToast }) => {
                     <h4 className="text-[10px] font-bold text-slate-900 uppercase tracking-widest">Personal & Contact Info</h4>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <Input label="Phone Number" required value={formData.phone} onChange={(v: string) => setFormData({...formData, phone: v})} />
-                    <Input label="Email Address" type="email" required value={formData.email} onChange={(v: string) => setFormData({...formData, email: v})} />
-                    <Input label="Aadhaar Number" required value={formData.aadhaarNumber} onChange={(v: string) => setFormData({...formData, aadhaarNumber: v})} />
+                    <Input label="Phone Number (10 digits)" type="tel" required error={formErrors.phone} value={formData.phone} onChange={(v: string) => setFormData({...formData, phone: v})} placeholder="10-digit mobile number" />
+                    <Input label="Email Address" type="email" required error={formErrors.email} value={formData.email} onChange={(v: string) => setFormData({...formData, email: v})} />
+                    <Input label="Aadhaar Number" required error={formErrors.aadhaarNumber} value={formData.aadhaarNumber} onChange={(v: string) => setFormData({...formData, aadhaarNumber: v})} placeholder="12-digit Aadhaar" />
                     <Input label="Marital Status" options={MARITAL_STATUS} value={formData.maritalStatus} onChange={(v: string) => setFormData({...formData, maritalStatus: v as any})} />
                   </div>
                </section>
@@ -603,10 +671,38 @@ export const Staff: React.FC<StaffProps> = ({ role, showToast }) => {
                     <h4 className="text-[10px] font-bold text-slate-900 uppercase tracking-widest">Emergency & Security</h4>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <Input label="Emergency Contact F.Name" required value={formData.emergencyContact?.firstName} onChange={(v: string) => setFormData({...formData, emergencyContact: {...formData.emergencyContact!, firstName: v}})} />
-                    <Input label="Relationship" required value={formData.emergencyContact?.relationship} onChange={(v: string) => setFormData({...formData, emergencyContact: {...formData.emergencyContact!, relationship: v}})} />
-                    <Input label="Emergency Phone" required value={formData.emergencyContact?.phone} onChange={(v: string) => setFormData({...formData, emergencyContact: {...formData.emergencyContact!, phone: v}})} />
+                    <Input label="Emergency Contact Name" required error={formErrors['emergencyContact.firstName']} value={formData.emergencyContact?.firstName} onChange={(v: string) => setFormData({...formData, emergencyContact: {...formData.emergencyContact!, firstName: v}})} />
+                    <Input
+                      label="Relationship"
+                      options={[...RELATIONSHIP_OPTIONS]}
+                      required
+                      error={formErrors['emergencyContact.relationship']}
+                      value={relationshipChoice}
+                      onChange={(v: string) => {
+                        setRelationshipChoice(v);
+                        if (v !== 'Other') {
+                          setCustomRelationship('');
+                          setFormData({...formData, emergencyContact: {...formData.emergencyContact!, relationship: v}});
+                        } else {
+                          setFormData({...formData, emergencyContact: {...formData.emergencyContact!, relationship: customRelationship}});
+                        }
+                      }}
+                    />
+                    <Input label="Emergency Phone (10 digits)" type="tel" required error={formErrors['emergencyContact.phone']} value={formData.emergencyContact?.phone} onChange={(v: string) => setFormData({...formData, emergencyContact: {...formData.emergencyContact!, phone: v}})} placeholder="10-digit mobile number" />
                   </div>
+                  {relationshipChoice === 'Other' && (
+                    <Input
+                      label="Specify Relationship"
+                      required
+                      placeholder="e.g. Uncle, Aunt, Spouse"
+                      error={formErrors['emergencyContact.relationship']}
+                      value={customRelationship}
+                      onChange={(v: string) => {
+                        setCustomRelationship(v);
+                        setFormData({...formData, emergencyContact: {...formData.emergencyContact!, relationship: v}});
+                      }}
+                    />
+                  )}
                </section>
                
                {isEditing && isAdmin && (
@@ -623,7 +719,7 @@ export const Staff: React.FC<StaffProps> = ({ role, showToast }) => {
             </form>
             <div className="p-4 bg-slate-50 border-t border-slate-200 flex justify-end gap-2 shrink-0">
                <button type="button" onClick={() => setShowFormModal(false)} className="px-4 py-2 text-[10px] font-bold uppercase text-slate-400 hover:text-slate-700 transition-colors">Discard</button>
-               <button type="submit" onClick={handleFormSubmit} disabled={saving} className="bg-slate-900 text-white px-6 py-2 rounded-lg text-[10px] font-bold uppercase tracking-wider shadow-md flex items-center justify-center gap-2 active:scale-95 disabled:opacity-50 transition-all hover:bg-black">
+               <button type="submit" form="staff-register-form" disabled={saving} className="bg-slate-900 text-white px-6 py-2 rounded-lg text-[10px] font-bold uppercase tracking-wider shadow-md flex items-center justify-center gap-2 active:scale-95 disabled:opacity-50 transition-all hover:bg-black">
                   {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-3.5 h-3.5" />} {isEditing ? 'Update Record' : 'Register Staff'}
                </button>
             </div>

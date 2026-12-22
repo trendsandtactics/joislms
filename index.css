@@ -25,6 +25,14 @@
   textarea:focus {
     box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.14);
   }
+
+  /* Prevent accidental horizontal scroll on mobile viewports (320px–414px) */
+  html,
+  body,
+  #root {
+    max-width: 100%;
+    overflow-x: hidden;
+  }
 }
 
 .safe-top {

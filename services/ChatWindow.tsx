@@ -393,9 +393,9 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
                   </div>
                 )}
 
-                <div className={`flex group ${isMe ? 'justify-end' : 'justify-start'}`}>
+                <div className={`flex group min-w-0 ${isMe ? 'justify-end pl-6 sm:pl-10' : 'justify-start pr-6 sm:pr-10'}`}>
                   <div
-                    className={`relative max-w-[88%] sm:max-w-[75%] rounded-2xl px-4 py-2.5 shadow-sm ${
+                    className={`relative min-w-0 max-w-full sm:max-w-[78%] rounded-2xl px-4 py-2.5 shadow-sm overflow-visible ${
                       isMe ? 'bg-[#D9FDD3] text-slate-900 rounded-tr-sm' : 'bg-white text-slate-900 rounded-tl-sm'
                     }`}
                   >
@@ -406,9 +406,9 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
                         text: parsed.body
                       })}
                       aria-label="Reply to message"
-                      className={`opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity absolute top-1.5 ${
-                        isMe ? '-left-8' : '-right-8'
-                      } p-1.5 rounded-full bg-white/90 text-slate-500 hover:text-[#075E54] shadow-sm`}
+                      className={`hidden sm:flex opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity absolute top-1.5 ${
+                        isMe ? '-left-9' : '-right-9'
+                      } p-1.5 rounded-full bg-white/95 text-slate-500 hover:text-[#075E54] shadow-sm`}
                     >
                       <CornerUpLeft className="w-4 h-4" />
                     </button>
@@ -470,16 +470,16 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ currentUser, recipient, 
                       </div>
                     )}
 
-                    <p className="text-sm sm:text-base break-words whitespace-pre-wrap leading-relaxed">{parsed.body}</p>
-                    <div className="mt-1 flex items-center justify-end gap-1.5 text-xs text-slate-500">
+                    <p className="text-sm sm:text-base min-w-0 max-w-full break-words [overflow-wrap:anywhere] whitespace-pre-wrap leading-relaxed pr-1.5">{parsed.body}</p>
+                    <div className="mt-1.5 flex items-center justify-end gap-1.5 text-[11px] text-slate-500 whitespace-nowrap shrink-0">
                       <span>{new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
                       {isMe && (
                         isOptimistic ? (
-                          <Check className="w-4 h-4 text-slate-400" />
+                          <Check className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                         ) : msg.isRead ? (
-                          <CheckCheck className="w-4 h-4 text-sky-500" />
+                          <CheckCheck className="w-3.5 h-3.5 text-sky-500 shrink-0" />
                         ) : (
-                          <CheckCheck className="w-4 h-4 text-slate-400" />
+                          <CheckCheck className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                         )
                       )}
                     </div>

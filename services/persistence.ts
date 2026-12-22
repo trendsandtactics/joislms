@@ -277,6 +277,39 @@ class PersistenceService {
     return data.url || dataUrl;
   }
 
+  async getAllStrict<K extends keyof DatabaseSchema>(collection: K): Promise<DatabaseSchema[K]> {
+    if (!getAuthToken()) {
+      throw new Error('Authentication required');
+    }
+    const res = await authFetch(`/api/${collection}`);
+    if (res.status === 401) {
+      throw new Error('Session expired. Please sign in again.');
+    }
+    if (res.status === 403) {
+      return [] as any;
+    }
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error(errBody?.error || `Failed to load ${String(collection)} (HTTP ${res.status})`);
+    }
+    const mysqlData = await res.json();
+    if (!Array.isArray(mysqlData)) {
+      throw new Error(`Invalid response format for ${String(collection)}`);
+    }
+
+    const freshLocal = ((await this.getLocalDB())[collection] || []) as any[];
+    const remoteIds = new Set(mysqlData.map((item: any) => item.id));
+    const localPending = freshLocal.filter((item: any) =>
+      item && item.id && item._pendingSync && !remoteIds.has(item.id)
+    );
+    const merged = [...mysqlData, ...localPending];
+
+    const dbLocal = await this.getLocalDB();
+    dbLocal[collection] = merged as any;
+    await this.saveLocalDB(dbLocal);
+    return merged as any;
+  }
+
   async getAll<K extends keyof DatabaseSchema>(collection: K): Promise<DatabaseSchema[K]> {
     if (!getAuthToken()) return [] as any;
     const local = ((await this.getLocalDB())[collection] || []) as any[];
@@ -540,6 +573,62 @@ class PersistenceService {
 
   isConnected(): boolean {
     return typeof navigator !== 'undefined' ? navigator.onLine : true;
+  }
+
+  async recordInvoicePayment(
+    invoiceId: string,
+    payload: {
+      amount: number;
+      method: 'Cash' | 'Online' | 'Cheque' | 'UPI' | 'Card' | 'NetBanking';
+      idempotencyKey: string;
+      transactionRef?: string;
+      notes?: string;
+    }
+  ): Promise<any> {
+    const res = await authFetch(`/api/invoices/${encodeURIComponent(invoiceId)}/payments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `Payment failed (HTTP ${res.status})`);
+    }
+    return data;
+  }
+
+  async refundInvoice(invoiceId: string, payload: { amount: number; reason: string }): Promise<any> {
+    const res = await authFetch(`/api/invoices/${encodeURIComponent(invoiceId)}/refund`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `Refund failed (HTTP ${res.status})`);
+    }
+    return data;
+  }
+
+  async getFinanceReconciliation(): Promise<any> {
+    const res = await authFetch('/api/finance/reconciliation');
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  }
+
+  async getAttendanceReconciliation(): Promise<any> {
+    const res = await authFetch('/api/attendance/reconciliation');
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  }
+
+  async getAuditLogs(limit = 30): Promise<any[]> {
+    const res = await authFetch(`/api/audit-logs?limit=${encodeURIComponent(String(limit))}`);
+    if (!res.ok) return [];
+    const data = await res.json().catch(() => ({}));
+    return Array.isArray(data?.items) ? data.items : [];
   }
 }
 

@@ -1,23 +1,13 @@
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback, useEffect, Suspense, lazy } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
 import { MobileNav } from './components/MobileNav';
-import { Dashboard } from './views/Dashboard';
-import { Transport } from './views/Transport';
-import { Safety } from './views/Safety';
-import { Academics } from './views/Academics';
-import { Students } from './views/Students';
-import { Fees } from './views/Fees';
-import { Attendance } from './views/Attendance';
-import { Documents } from './views/Documents';
-import { Communication } from './services/Communication';
-import { Staff } from './views/Staff';
-import { Settings } from './views/Settings';
-import { Leave } from './views/Leave';
 import { Login } from './views/Login';
 import { Toast, ToastMessage, ToastType } from './components/Toast';
+import { DashboardSkeleton, ErrorBoundary } from './components/ui/StateViews';
 import { UserRole, View, ProgramType } from './types';
 import { authFetch, clearAllClientData, db, getAuthToken } from './services/persistence';
+import { resetDataStore } from './services/dataStore';
 import { cryptoService } from './services/cryptoService';
 import {
   clearAndroidBackgroundSession,
@@ -27,6 +17,20 @@ import {
   requestAlertPermission,
   syncAndroidBackgroundSession
 } from './services/alertService';
+
+// Lazy-loaded heavy modules for fast initial load & mobile performance
+const Dashboard = lazy(() => import('./views/Dashboard').then(m => ({ default: m.Dashboard })));
+const Transport = lazy(() => import('./views/Transport').then(m => ({ default: m.Transport })));
+const Safety = lazy(() => import('./views/Safety').then(m => ({ default: m.Safety })));
+const Academics = lazy(() => import('./views/Academics').then(m => ({ default: m.Academics })));
+const Students = lazy(() => import('./views/Students').then(m => ({ default: m.Students })));
+const Fees = lazy(() => import('./views/Fees').then(m => ({ default: m.Fees })));
+const Attendance = lazy(() => import('./views/Attendance').then(m => ({ default: m.Attendance })));
+const Documents = lazy(() => import('./views/Documents').then(m => ({ default: m.Documents })));
+const Communication = lazy(() => import('./services/Communication').then(m => ({ default: m.Communication })));
+const Staff = lazy(() => import('./views/Staff').then(m => ({ default: m.Staff })));
+const Settings = lazy(() => import('./views/Settings').then(m => ({ default: m.Settings })));
+const Leave = lazy(() => import('./views/Leave').then(m => ({ default: m.Leave })));
 
 const PERMISSIONS_KEY = 'JOIS_ROLE_PERMISSIONS_V2';
 
@@ -43,11 +47,11 @@ const DEFAULT_PERMISSIONS: Record<UserRole, View[]> = {
   ],
   [UserRole.TEACHER]: [
     View.DASHBOARD, View.STUDENTS, View.ACADEMICS, View.ATTENDANCE,
-    View.LEAVE, View.DOCUMENTS, View.COMMUNICATION, View.SETTINGS
+    View.LEAVE, View.DOCUMENTS, View.COMMUNICATION
   ],
   [UserRole.PARENT]: [
     View.DASHBOARD, View.ACADEMICS, View.ATTENDANCE, View.LEAVE,
-    View.FEES, View.DOCUMENTS, View.COMMUNICATION, View.SETTINGS
+    View.FEES, View.DOCUMENTS, View.COMMUNICATION
   ],
   [UserRole.TRANSPORT]: [
     View.DASHBOARD, View.TRANSPORT, View.SAFETY, View.SETTINGS
@@ -60,6 +64,10 @@ function sanitizePermissionsMap(raw: any): Record<UserRole, View[]> {
   for (const r of Object.values(UserRole)) {
     const source = Array.isArray(raw?.[r]) ? raw[r] : DEFAULT_PERMISSIONS[r];
     const filtered = Array.from(new Set(source.filter((v: any) => typeof v === 'string' && validViews.has(v)))) as View[];
+    if (r === UserRole.PARENT || r === UserRole.TEACHER) {
+      cleaned[r] = filtered.filter(v => v !== View.SETTINGS);
+      continue;
+    }
     if ((r === UserRole.ADMIN || r === UserRole.FOUNDER) && !filtered.includes(View.SETTINGS)) {
       filtered.push(View.SETTINGS);
     }
@@ -87,6 +95,7 @@ function App() {
   });
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [sharedFilter, setSharedFilter] = useState<'All' | ProgramType>('All');
+  const [selectedChildId, setSelectedChildId] = useState<string | null>(null);
   const [isOnline, setIsOnline] = useState<boolean>(typeof navigator !== 'undefined' ? navigator.onLine : true);
   const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<any>(null);
 
@@ -152,6 +161,8 @@ function App() {
         setSessionError(reason);
       }
       clearAndroidBackgroundSession();
+      resetDataStore();
+      setSelectedChildId(null);
       setIsAuthenticated(false);
       setUser(null);
       setCurrentView(View.DASHBOARD);
@@ -195,6 +206,9 @@ function App() {
   }, []);
 
   const handleLoginSuccess = (loggedInUser: any, userRole: UserRole) => {
+    resetDataStore();
+    db.clearCache();
+    setSelectedChildId(null);
     const safeUser = loggedInUser ? { ...loggedInUser } : {};
     delete safeUser.password;
     setUser(safeUser);
@@ -248,6 +262,8 @@ function App() {
       await authFetch('/api/auth/logout', { method: 'POST' });
     } catch {}
     clearAndroidBackgroundSession();
+    resetDataStore();
+    setSelectedChildId(null);
     setIsAuthenticated(false);
     setUser(null);
     setCurrentView(View.DASHBOARD);
@@ -366,11 +382,15 @@ function App() {
       showToast('Access Denied', 'error', 'Role switching is restricted to Administrators and Founders.');
       return;
     }
+    // Clear cached role-specific data so switching modes never leaks previous view data
+    resetDataStore();
+    db.clearCache();
+    setSelectedChildId(null);
     setRole(newRole);
     if (!permissions[newRole]?.includes(currentView)) {
       setCurrentView(View.DASHBOARD);
     }
-    showToast(`Switched to ${newRole} View`, 'info');
+    showToast(`Previewing ${newRole} Mode`, 'info', newRole !== baseRole ? 'For full RBAC verification, sign in with a separate test account.' : undefined);
   };
 
   const handleUserUpdate = (updates: any) => {
@@ -398,7 +418,7 @@ function App() {
   const renderView = () => {
     const allowedViews = permissions[role] || DEFAULT_PERMISSIONS[role] || [View.DASHBOARD];
     const effectiveView = allowedViews.includes(currentView) ? currentView : (allowedViews[0] || View.DASHBOARD);
-    const commonProps = { role, showToast, currentUser: user };
+    const commonProps = { role, showToast, currentUser: user, selectedChildId, onSelectChild: setSelectedChildId, isOnline };
     switch (effectiveView) {
       case View.DASHBOARD: return <Dashboard {...commonProps} onNavigate={setCurrentView} onFilterNavigate={navigateToStudents} />;
       case View.STUDENTS: return <Students {...commonProps} initialFilter={sharedFilter} />;
@@ -461,6 +481,7 @@ function App() {
             setIsMobileMenuOpen(false);
           }}
           onClose={() => setIsMobileMenuOpen(false)}
+          onLogout={handleLogout}
         />
       </div>
 
@@ -486,7 +507,11 @@ function App() {
 
         <main className="flex-1 overflow-y-auto relative bg-slate-50 scroll-smooth no-scrollbar">
           <div className="w-full h-full">
-            {renderView()}
+            <ErrorBoundary onReset={() => setCurrentView(View.DASHBOARD)}>
+              <Suspense fallback={<DashboardSkeleton cards={4} />}>
+                {renderView()}
+              </Suspense>
+            </ErrorBoundary>
           </div>
         </main>
 

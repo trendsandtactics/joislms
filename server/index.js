@@ -13,8 +13,20 @@ import pool, {
   markDbConnected,
   markDbDisconnected,
   getDbDiagnosticHint,
-  getMemoryStore
+  getMemoryStore,
+  hasTable,
+  hasTableColumn
 } from './db.js';
+import {
+  toPaise,
+  fromPaise,
+  getSchoolDateStr,
+  computeInvoiceStateServer
+} from './finance.js';
+import {
+  validateStudentPayload,
+  validateStaffPayload
+} from './validation.js';
 import {
   hashPassword,
   verifyPassword,
@@ -112,7 +124,7 @@ const resolveSafeTable = (collection) => {
 const toCamelCase = (obj) => {
   if (!obj || typeof obj !== 'object') return obj;
   if (obj instanceof Date) {
-    return obj.toISOString().split('T')[0];
+    return getSchoolDateStr(obj);
   }
   if (Array.isArray(obj)) return obj.map(toCamelCase);
   const camelObj = {};
@@ -166,6 +178,7 @@ async function insertOrUpdateItem(table, item) {
     if (item[key] === undefined) continue;
     const snakeKey = toSnakeCaseKey(key);
     if (!isAllowedColumn(table, snakeKey)) continue;
+    if (hasTable(table) && !hasTableColumn(table, snakeKey)) continue;
     columns.push(`\`${snakeKey}\``);
 
     let val = item[key];
@@ -191,6 +204,7 @@ async function updateItemColumns(table, id, updates) {
     if (key === 'id' || updates[key] === undefined) continue;
     const snakeKey = toSnakeCaseKey(key);
     if (!isAllowedColumn(table, snakeKey)) continue;
+    if (hasTable(table) && !hasTableColumn(table, snakeKey)) continue;
     setClauses.push(`\`${snakeKey}\` = ?`);
 
     let val = updates[key];
@@ -474,7 +488,20 @@ async function authorizeWrite(collection, method, body, targetId, user) {
     }
     if (collection === 'leaveRequests') {
       if (method === 'POST') return { allowed: true };
-      if (method === 'PUT') return { allowed: true };
+      if (method === 'PUT') {
+        const existing = (await fetchCollectionRaw('leaveRequests')).find(l => l.id === targetId);
+        if (!existing) return { allowed: false, reason: 'Leave request not found' };
+        if (existing.staffId && existing.staffId === user.id) {
+          return { allowed: false, reason: 'Teachers cannot approve or modify their own staff leave request' };
+        }
+        if (existing.studentId && user.classAssigned) {
+          const teacherStudentIds = await getTeacherStudentIds(user);
+          if (!teacherStudentIds.has(existing.studentId)) {
+            return { allowed: false, reason: `Can only manage leave requests for ${user.classAssigned}` };
+          }
+        }
+        return { allowed: true };
+      }
     }
     if (collection === 'certificates' && method === 'PUT') {
       if (body?.status === 'Verified' || body?.status === 'Declined') return { allowed: true };
@@ -675,7 +702,11 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
   ]);
 
   const staffMember = staffRows.find(
-    s => s && s.phone && s.phone.replace(/\s+/g, '') === cleanPhone && verifyPassword(password, s.password)
+    s => s && (
+      (s.phone && s.phone.replace(/\s+/g, '') === cleanPhone) ||
+      (s.username && String(s.username).toLowerCase() === cleanPhone.toLowerCase()) ||
+      (s.id && String(s.id).toLowerCase() === cleanPhone.toLowerCase())
+    ) && verifyPassword(password, s.password)
   );
   if (staffMember) {
     // Transparently upgrade legacy plaintext password to scrypt hash
@@ -709,7 +740,12 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
   }
 
   const student = studentRows.find(
-    s => s && s.parentPhone && s.parentPhone.replace(/\s+/g, '') === cleanPhone && verifyPassword(password, s.password)
+    s => s && (
+      (s.parentPhone && s.parentPhone.replace(/\s+/g, '') === cleanPhone) ||
+      (s.username && String(s.username).toLowerCase() === cleanPhone.toLowerCase()) ||
+      (s.parentId && String(s.parentId).toLowerCase() === cleanPhone.toLowerCase()) ||
+      (s.id && String(s.id).toLowerCase() === cleanPhone.toLowerCase())
+    ) && verifyPassword(password, s.password)
   );
   if (student) {
     if (student.password && !student.password.startsWith('scrypt$')) {
@@ -1198,8 +1234,8 @@ const VALID_VIEWS = new Set([
 const DEFAULT_ROLE_PERMISSIONS = {
   Admin: ['Home', 'Students', 'Staff', 'Academics', 'Attendance', 'Leave Requests', 'Finance', 'Documents', 'Bus Tracking', 'Security', 'Messages', 'Settings'],
   Founder: ['Home', 'Students', 'Staff', 'Academics', 'Attendance', 'Leave Requests', 'Finance', 'Documents', 'Bus Tracking', 'Security', 'Messages', 'Settings'],
-  Teacher: ['Home', 'Students', 'Academics', 'Attendance', 'Leave Requests', 'Documents', 'Messages', 'Settings'],
-  Parent: ['Home', 'Academics', 'Attendance', 'Leave Requests', 'Finance', 'Documents', 'Messages', 'Settings'],
+  Teacher: ['Home', 'Students', 'Academics', 'Attendance', 'Leave Requests', 'Documents', 'Messages'],
+  Parent: ['Home', 'Academics', 'Attendance', 'Leave Requests', 'Finance', 'Documents', 'Messages'],
   'Bus Manager': ['Home', 'Bus Tracking', 'Security', 'Settings']
 };
 
@@ -1208,6 +1244,10 @@ function sanitizeRolePermissionsMap(input) {
   for (const r of VALID_ROLES) {
     const rawList = Array.isArray(input?.[r]) ? input[r] : DEFAULT_ROLE_PERMISSIONS[r];
     const deduped = Array.from(new Set(rawList.filter(v => typeof v === 'string' && VALID_VIEWS.has(v))));
+    if (r === 'Parent' || r === 'Teacher') {
+      result[r] = deduped.filter(v => v !== 'Settings');
+      continue;
+    }
     if ((r === 'Admin' || r === 'Founder') && !deduped.includes('Settings')) {
       deduped.push('Settings');
     }
@@ -1552,6 +1592,489 @@ app.post('/api/upload', requireAuth, async (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
+// Audit Logging Helper (Sanitized - never logs passwords or Aadhaar)
+// ---------------------------------------------------------------------------
+async function recordAuditLog({ actor, action, entityType, entityId, summary, metadata = null }) {
+  const entry = {
+    id: `AUD-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    actorId: actor?.id || null,
+    actorName: actor?.name || actor?.firstName || actor?.role || 'System',
+    actorRole: actor?.role || 'System',
+    action,
+    entityType,
+    entityId: entityId || null,
+    summary,
+    metadata,
+    createdAt: new Date().toISOString()
+  };
+  const mem = getMemoryStore('auditLogs');
+  mem.unshift(entry);
+  if (mem.length > 500) mem.length = 500;
+
+  if (isDbConnected && pool && hasTable('audit_logs')) {
+    try {
+      await pool.query(
+        'INSERT INTO `audit_logs` (`id`, `actor_id`, `actor_name`, `actor_role`, `action`, `entity_type`, `entity_id`, `summary`, `metadata`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [entry.id, entry.actorId, entry.actorName, entry.actorRole, entry.action, entry.entityType, entry.entityId, entry.summary, metadata ? JSON.stringify(metadata) : null]
+      );
+    } catch {}
+  }
+  return entry;
+}
+
+async function fetchPaymentsForInvoices(invoiceIds = null) {
+  const memPayments = getMemoryStore('payments');
+  let dbPayments = [];
+  if (isDbConnected && pool && hasTable('payments')) {
+    try {
+      const [rows] = await pool.query('SELECT * FROM `payments` ORDER BY paid_at ASC');
+      dbPayments = rows.map(processRowForClient);
+    } catch {}
+  }
+  const dbIds = new Set(dbPayments.map(p => p.id));
+  const combined = [...dbPayments, ...memPayments.filter(p => p && p.id && !dbIds.has(p.id))];
+  if (!invoiceIds) return combined;
+  return combined.filter(p => invoiceIds.has(p.invoiceId));
+}
+
+async function attachPaymentsToInvoices(invoices) {
+  if (!Array.isArray(invoices) || invoices.length === 0) return invoices;
+  const ids = new Set(invoices.map(i => i.id));
+  const payments = await fetchPaymentsForInvoices(ids);
+  const byInvoice = new Map();
+  for (const p of payments) {
+    if (!byInvoice.has(p.invoiceId)) byInvoice.set(p.invoiceId, []);
+    byInvoice.get(p.invoiceId).push(p);
+  }
+  return invoices.map(inv => {
+    const txs = byInvoice.get(inv.id) || [];
+    const computed = computeInvoiceStateServer(inv, txs);
+    return {
+      ...inv,
+      payments: txs,
+      paidAmount: computed.totalPaid,
+      refundedAmount: computed.refunded,
+      paymentStatus: computed.status
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Idempotent Payments, Refunds, Finance & Attendance Reconciliation Endpoints
+// ---------------------------------------------------------------------------
+app.post('/api/invoices/:id/payments', requireAuth, async (req, res) => {
+  await ensureDb();
+  const invoiceId = req.params.id;
+  const { amount, method = 'Online', idempotencyKey, transactionRef, notes } = req.body || {};
+
+  const cleanKey = String(idempotencyKey || '').trim();
+  if (!cleanKey || cleanKey.length < 8) {
+    return res.status(400).json({ error: 'Valid idempotencyKey is required to prevent duplicate payments' });
+  }
+  const payPaise = toPaise(amount);
+  if (payPaise <= 0) {
+    return res.status(400).json({ error: 'Payment amount must be greater than ₹0' });
+  }
+
+  const allInvoices = await fetchCollectionRaw('invoices');
+  const invoice = allInvoices.find(i => i.id === invoiceId);
+  if (!invoice) {
+    return res.status(404).json({ error: 'Invoice not found' });
+  }
+
+  // Authorization: Admin/Founder or linked Parent only
+  if (!ADMIN_ROLES.has(req.user.role)) {
+    if (req.user.role !== 'Parent') {
+      return res.status(403).json({ error: 'Insufficient permissions to record payments' });
+    }
+    const childIds = await getParentStudentIds(req.user);
+    if (!childIds.has(invoice.studentId)) {
+      return res.status(403).json({ error: 'Cannot pay another family invoice' });
+    }
+  }
+
+  // Check idempotency across memory + DB BEFORE modifying anything
+  const allPayments = await fetchPaymentsForInvoices(new Set([invoiceId]));
+  const existingTx = allPayments.find(p => p.idempotencyKey === cleanKey);
+  if (existingTx) {
+    const state = computeInvoiceStateServer(invoice, allPayments);
+    return res.json({
+      success: true,
+      idempotentReplay: true,
+      payment: existingTx,
+      invoice: { ...invoice, payments: allPayments, paidAmount: state.totalPaid, refundedAmount: state.refunded, paymentStatus: state.status },
+      remainingBalance: state.outstanding
+    });
+  }
+
+  const currentState = computeInvoiceStateServer(invoice, allPayments);
+  if (currentState.status === 'Cancelled' || currentState.status === 'Refunded') {
+    return res.status(409).json({ error: `Cannot collect payment on a ${currentState.status} invoice` });
+  }
+  if (currentState.outstandingPaise <= 0) {
+    return res.status(409).json({ error: 'This invoice is already paid in full' });
+  }
+  if (payPaise > currentState.outstandingPaise) {
+    return res.status(400).json({
+      error: `Payment amount (₹${fromPaise(payPaise)}) exceeds remaining balance (₹${currentState.outstanding})`
+    });
+  }
+
+  const allowedMethods = new Set(['Cash', 'Online', 'Cheque', 'UPI', 'Card', 'NetBanking']);
+  const safeMethod = allowedMethods.has(method) ? method : 'Online';
+  const nowIso = new Date().toISOString();
+  const txId = `PAY-${Date.now()}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+  const txRef = String(transactionRef || `TXN-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`).slice(0, 120);
+
+  const paymentRow = {
+    id: txId,
+    invoiceId,
+    studentId: invoice.studentId,
+    amount: fromPaise(payPaise),
+    method: safeMethod,
+    status: 'Succeeded',
+    transactionRef: txRef,
+    idempotencyKey: cleanKey,
+    notes: notes ? String(notes).slice(0, 400) : null,
+    recordedBy: req.user.id,
+    paidAt: nowIso
+  };
+
+  // Store payment in memory store
+  const memPayments = getMemoryStore('payments');
+  memPayments.push(paymentRow);
+
+  if (isDbConnected && pool && hasTable('payments')) {
+    try {
+      await pool.query(
+        'INSERT INTO `payments` (`id`, `invoice_id`, `student_id`, `amount`, `method`, `status`, `transaction_ref`, `idempotency_key`, `notes`, `recorded_by`, `paid_at`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [paymentRow.id, paymentRow.invoiceId, paymentRow.studentId, paymentRow.amount, paymentRow.method, paymentRow.status, paymentRow.transactionRef, paymentRow.idempotencyKey, paymentRow.notes, paymentRow.recordedBy, nowIso.slice(0, 19).replace('T', ' ')]
+      );
+    } catch (err) {
+      if (err?.code === 'ER_DUP_ENTRY') {
+        const replay = (await fetchPaymentsForInvoices(new Set([invoiceId]))).find(p => p.idempotencyKey === cleanKey);
+        return res.json({ success: true, idempotentReplay: true, payment: replay || paymentRow });
+      }
+      console.error('Error recording payment in DB:', err.message);
+      return res.status(500).json({ error: 'Failed to record payment transaction' });
+    }
+  }
+
+  const updatedPayments = [...allPayments, paymentRow];
+  const nextState = computeInvoiceStateServer(invoice, updatedPayments);
+  const invUpdates = {
+    status: nextState.legacyStatus,
+    paymentStatus: nextState.status,
+    paidAmount: nextState.totalPaid,
+    refundedAmount: nextState.refunded,
+    paymentMethod: safeMethod === 'UPI' || safeMethod === 'Card' || safeMethod === 'NetBanking' ? 'Online' : safeMethod,
+    transactionRef: txRef,
+    paidAt: nowIso
+  };
+
+  const memInvoices = getMemoryStore('invoices');
+  const invIdx = memInvoices.findIndex(i => i.id === invoiceId);
+  if (invIdx !== -1) {
+    memInvoices[invIdx] = { ...memInvoices[invIdx], ...invUpdates };
+  } else {
+    memInvoices.push({ ...invoice, ...invUpdates });
+  }
+
+  if (isDbConnected && pool) {
+    try {
+      await updateItemColumns('invoices', invoiceId, {
+        ...invUpdates,
+        paidAt: nowIso.slice(0, 19).replace('T', ' ')
+      });
+    } catch (err) {
+      console.error('Error updating invoice after payment:', err.message);
+    }
+  }
+
+  // Recompute student cached fees_status from ALL of this student's invoices
+  const studentInvoices = allInvoices
+    .filter(i => i.studentId === invoice.studentId)
+    .map(i => (i.id === invoiceId ? { ...i, ...invUpdates } : i));
+  const stuPayments = await fetchPaymentsForInvoices(new Set(studentInvoices.map(i => i.id)));
+  const hasOverdue = studentInvoices.some(inv => {
+    const txs = stuPayments.filter(p => p.invoiceId === inv.id);
+    const st = computeInvoiceStateServer(inv, txs);
+    return st.status === 'Overdue' && st.outstandingPaise > 0;
+  });
+  const hasOutstanding = studentInvoices.some(inv => {
+    const txs = stuPayments.filter(p => p.invoiceId === inv.id);
+    const st = computeInvoiceStateServer(inv, txs);
+    return st.outstandingPaise > 0;
+  });
+  const nextFeesStatus = hasOverdue ? 'Overdue' : hasOutstanding ? 'Pending' : 'Paid';
+
+  const memStudents = getMemoryStore('students');
+  const sIdx = memStudents.findIndex(s => s.id === invoice.studentId);
+  if (sIdx !== -1) memStudents[sIdx].feesStatus = nextFeesStatus;
+  if (isDbConnected && pool && invoice.studentId) {
+    updateItemColumns('students', invoice.studentId, { feesStatus: nextFeesStatus }).catch(() => {});
+  }
+
+  await recordAuditLog({
+    actor: req.user,
+    action: 'PAYMENT_RECORDED',
+    entityType: 'invoices',
+    entityId: invoiceId,
+    summary: `Collected ₹${paymentRow.amount} (${safeMethod}) for ${invoice.studentName}. Remaining: ₹${nextState.outstanding}`,
+    metadata: { paymentId: txId, transactionRef: txRef, amount: paymentRow.amount, remainingBalance: nextState.outstanding, status: nextState.status }
+  });
+
+  emitRealtimeNotification(buildCollectionNotification('invoices', 'PUT', { ...invoice, ...invUpdates }, req.user));
+
+  res.json({
+    success: true,
+    idempotentReplay: false,
+    payment: paymentRow,
+    invoice: {
+      ...invoice,
+      ...invUpdates,
+      payments: updatedPayments
+    },
+    remainingBalance: nextState.outstanding,
+    status: nextState.status
+  });
+});
+
+app.post('/api/invoices/:id/refund', requireAuth, async (req, res) => {
+  await ensureDb();
+  if (!ADMIN_ROLES.has(req.user.role)) {
+    return res.status(403).json({ error: 'Only Administrators or Founders can issue refunds' });
+  }
+  const invoiceId = req.params.id;
+  const { amount, reason = 'Fee refund' } = req.body || {};
+  const refundPaise = toPaise(amount);
+  if (refundPaise <= 0) {
+    return res.status(400).json({ error: 'Refund amount must be greater than ₹0' });
+  }
+
+  const allInvoices = await fetchCollectionRaw('invoices');
+  const invoice = allInvoices.find(i => i.id === invoiceId);
+  if (!invoice) return res.status(404).json({ error: 'Invoice not found' });
+
+  const allPayments = await fetchPaymentsForInvoices(new Set([invoiceId]));
+  const currentState = computeInvoiceStateServer(invoice, allPayments);
+  if (refundPaise > currentState.netPaidPaise) {
+    return res.status(400).json({ error: `Refund amount (₹${fromPaise(refundPaise)}) exceeds net paid amount (₹${currentState.netPaid})` });
+  }
+
+  const nowIso = new Date().toISOString();
+  const refundRow = {
+    id: `RFD-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+    invoiceId,
+    studentId: invoice.studentId,
+    amount: fromPaise(refundPaise),
+    method: 'Refund',
+    status: 'Refunded',
+    transactionRef: `REF-${Date.now().toString(36).toUpperCase()}`,
+    idempotencyKey: `RFD-${invoiceId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    notes: String(reason).slice(0, 400),
+    recordedBy: req.user.id,
+    paidAt: nowIso
+  };
+  getMemoryStore('payments').push(refundRow);
+  if (isDbConnected && pool && hasTable('payments')) {
+    await pool.query(
+      'INSERT INTO `payments` (`id`, `invoice_id`, `student_id`, `amount`, `method`, `status`, `transaction_ref`, `idempotency_key`, `notes`, `recorded_by`, `paid_at`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [refundRow.id, refundRow.invoiceId, refundRow.studentId, refundRow.amount, refundRow.method, refundRow.status, refundRow.transactionRef, refundRow.idempotencyKey, refundRow.notes, refundRow.recordedBy, nowIso.slice(0, 19).replace('T', ' ')]
+    ).catch(() => {});
+  }
+
+  const updatedPayments = [...allPayments, refundRow];
+  const nextState = computeInvoiceStateServer(invoice, updatedPayments);
+  const invUpdates = {
+    status: nextState.legacyStatus,
+    paymentStatus: nextState.status,
+    refundedAmount: nextState.refunded
+  };
+  if (isDbConnected && pool) {
+    await updateItemColumns('invoices', invoiceId, invUpdates).catch(() => {});
+  }
+  const memInvoices = getMemoryStore('invoices');
+  const idx = memInvoices.findIndex(i => i.id === invoiceId);
+  if (idx !== -1) memInvoices[idx] = { ...memInvoices[idx], ...invUpdates };
+
+  await recordAuditLog({
+    actor: req.user,
+    action: 'INVOICE_REFUNDED',
+    entityType: 'invoices',
+    entityId: invoiceId,
+    summary: `Refunded ₹${refundRow.amount} on ${invoiceId} (${invoice.studentName}). Reason: ${refundRow.notes}`,
+    metadata: { refundId: refundRow.id, amount: refundRow.amount, reason: refundRow.notes }
+  });
+
+  res.json({ success: true, refund: refundRow, status: nextState.status, refunded: nextState.refunded });
+});
+
+app.get('/api/finance/reconciliation', requireAuth, async (req, res) => {
+  await ensureDb();
+  if (!ADMIN_ROLES.has(req.user.role)) {
+    return res.status(403).json({ error: 'Only Administrators or Founders can access finance reconciliation' });
+  }
+  const [students, rawInvoices] = await Promise.all([
+    fetchCollectionRaw('students'),
+    fetchCollectionRaw('invoices')
+  ]);
+  const invoices = await attachPaymentsToInvoices(rawInvoices);
+  const stuMap = new Map(students.map(s => [s.id, s]));
+  const issues = [];
+
+  for (const inv of invoices) {
+    const st = computeInvoiceStateServer(inv, inv.payments || []);
+    if (!inv.studentId) {
+      issues.push({ code: 'NULL_STUDENT_ID', severity: 'critical', invoiceId: inv.id, message: `Invoice ${inv.id} has no student_id` });
+    } else if (!stuMap.has(inv.studentId)) {
+      issues.push({ code: 'ORPHAN_STUDENT_ID', severity: 'critical', invoiceId: inv.id, studentId: inv.studentId, message: `Invoice ${inv.id} references missing student ${inv.studentId}` });
+    } else {
+      const stu = stuMap.get(inv.studentId);
+      if (stu.name && inv.studentName && stu.name.trim().toLowerCase() !== inv.studentName.trim().toLowerCase()) {
+        issues.push({ code: 'STUDENT_NAME_MISMATCH', severity: 'warning', invoiceId: inv.id, studentId: inv.studentId, message: `Name mismatch on ${inv.id}: "${inv.studentName}" vs "${stu.name}"` });
+      }
+    }
+    if (st.netPaidPaise > st.netBilledPaise && st.netBilledPaise > 0) {
+      issues.push({ code: 'OVERPAID_INVOICE', severity: 'critical', invoiceId: inv.id, message: `Invoice ${inv.id} net paid exceeds net billed` });
+    }
+  }
+
+  for (const s of students) {
+    const sInvs = invoices.filter(i => i.studentId === s.id);
+    if (sInvs.length === 0) continue;
+    const states = sInvs.map(i => computeInvoiceStateServer(i, i.payments || []));
+    const expected = states.some(st => st.status === 'Overdue' && st.outstandingPaise > 0)
+      ? 'Overdue'
+      : states.some(st => st.outstandingPaise > 0)
+        ? 'Pending'
+        : 'Paid';
+    if (s.feesStatus !== expected) {
+      issues.push({ code: 'FEES_STATUS_MISMATCH', severity: 'warning', studentId: s.id, message: `${s.name} (${s.id}) cached="${s.feesStatus}" vs computed="${expected}"` });
+    }
+  }
+
+  const phoneGroups = new Map();
+  for (const s of students) {
+    const digits = String(s.parentPhone || '').replace(/\D/g, '');
+    if (digits.length < 7) continue;
+    if (!phoneGroups.has(digits)) phoneGroups.set(digits, []);
+    phoneGroups.get(digits).push({ id: s.id, name: s.name, parentId: s.parentId });
+  }
+  for (const [phone, group] of phoneGroups.entries()) {
+    if (group.length > 1 && new Set(group.map(x => x.parentId)).size > 1) {
+      issues.push({
+        code: 'SHARED_PHONE_DIFFERENT_PARENT_ID',
+        severity: 'info',
+        message: `${group.length} students share parent phone ending in ${phone.slice(-4)} with different parent_id values`,
+        students: group
+      });
+    }
+  }
+
+  res.json({
+    generatedAt: new Date().toISOString(),
+    totalStudents: students.length,
+    totalInvoices: invoices.length,
+    issueCount: issues.length,
+    issues
+  });
+});
+
+app.get('/api/attendance/reconciliation', requireAuth, async (req, res) => {
+  await ensureDb();
+  if (!ADMIN_ROLES.has(req.user.role)) {
+    return res.status(403).json({ error: 'Only Administrators or Founders can access attendance reconciliation' });
+  }
+  const [students, logs] = await Promise.all([
+    fetchCollectionRaw('students'),
+    fetchCollectionRaw('attendanceLogs')
+  ]);
+  const stuIds = new Set(students.map(s => s.id));
+  const groups = new Map();
+  const orphanLogs = [];
+
+  for (const l of logs) {
+    const d = getSchoolDateStr(l.date);
+    const session = String(l.session || 'Full Day').trim();
+    const key = `${l.studentId}|${d}|${session}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({ id: l.id, status: l.status, date: d, session });
+    if (!stuIds.has(l.studentId)) {
+      orphanLogs.push({ id: l.id, studentId: l.studentId, date: d, status: l.status });
+    }
+  }
+
+  const duplicates = [];
+  for (const [key, entries] of groups.entries()) {
+    if (entries.length > 1) {
+      const [studentId, date, session] = key.split('|');
+      duplicates.push({ key, studentId, date, session, count: entries.length, entries });
+    }
+  }
+
+  res.json({
+    generatedAt: new Date().toISOString(),
+    totalLogs: logs.length,
+    duplicateGroupCount: duplicates.length,
+    orphanLogCount: orphanLogs.length,
+    duplicates,
+    orphanLogs
+  });
+});
+
+app.get('/api/audit-logs', requireAuth, async (req, res) => {
+  await ensureDb();
+  if (!ADMIN_ROLES.has(req.user.role)) {
+    return res.status(403).json({ error: 'Admin access required' });
+  }
+  const limit = Math.min(100, Math.max(5, parseInt(String(req.query.limit || '30'), 10) || 30));
+  const mem = getMemoryStore('auditLogs');
+  let dbRows = [];
+  if (isDbConnected && pool && hasTable('audit_logs')) {
+    try {
+      const [rows] = await pool.query('SELECT * FROM `audit_logs` ORDER BY created_at DESC LIMIT ?', [limit]);
+      dbRows = rows.map(processRowForClient);
+    } catch {}
+  }
+  const dbIds = new Set(dbRows.map(r => r.id));
+  const items = [...dbRows, ...mem.filter(m => !dbIds.has(m.id))]
+    .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime())
+    .slice(0, limit);
+  res.json({ items });
+});
+
+app.get('/api/holidays', requireAuth, async (req, res) => {
+  await ensureDb();
+  const mem = getMemoryStore('holidays');
+  let dbRows = [];
+  if (isDbConnected && pool && hasTable('holidays')) {
+    try {
+      const [rows] = await pool.query('SELECT * FROM `holidays` ORDER BY date ASC');
+      dbRows = rows.map(processRowForClient);
+    } catch {}
+  }
+  const dbIds = new Set(dbRows.map(r => r.id));
+  res.json([...dbRows, ...mem.filter(m => !dbIds.has(m.id))]);
+});
+
+app.post('/api/holidays', requireAuth, async (req, res) => {
+  await ensureDb();
+  if (!ADMIN_ROLES.has(req.user.role)) return res.status(403).json({ error: 'Admin access required' });
+  const { date, title, type = 'Holiday' } = req.body || {};
+  const cleanDate = getSchoolDateStr(date);
+  if (!cleanDate || !title) return res.status(400).json({ error: 'date and title are required' });
+  const row = { id: `HOL-${cleanDate}`, date: cleanDate, title: String(title).slice(0, 200), type };
+  const mem = getMemoryStore('holidays');
+  const idx = mem.findIndex(m => m.date === cleanDate);
+  if (idx !== -1) mem[idx] = row; else mem.push(row);
+  if (isDbConnected && pool && hasTable('holidays')) {
+    await insertOrUpdateItem('holidays', row).catch(() => {});
+  }
+  res.json({ success: true, item: row });
+});
+
+// ---------------------------------------------------------------------------
 // Authenticated, RBAC-Protected, Privacy-Scoped Collection CRUD Endpoints
 // ---------------------------------------------------------------------------
 app.get('/api/:collection', requireAuth, async (req, res) => {
@@ -1562,7 +2085,7 @@ app.get('/api/:collection', requireAuth, async (req, res) => {
     return res.status(400).json({ error: 'Unknown collection' });
   }
 
-  const rawRows = await fetchCollectionRaw(collection);
+  let rawRows = await fetchCollectionRaw(collection);
 
   if (isDbConnected && pool) {
     const memStore = getMemoryStore(collection);
@@ -1572,6 +2095,10 @@ app.get('/api/:collection', requireAuth, async (req, res) => {
       const { _pendingSync, ...clean } = pItem;
       insertOrUpdateItem(table, clean).catch(e => console.warn(`Async sync to ${table} failed:`, e.message));
     }
+  }
+
+  if (collection === 'invoices') {
+    rawRows = await attachPaymentsToInvoices(rawRows);
   }
 
   const scoped = await filterCollectionForUser(collection, rawRows, req.user);
@@ -1596,6 +2123,33 @@ app.post('/api/:collection', requireAuth, async (req, res) => {
     return res.status(403).json({ error: authz.reason || 'Forbidden' });
   }
 
+  // Strict server-side validation for Students and Staff creation
+  if (collection === 'students') {
+    const val = validateStudentPayload(item, false);
+    if (!val.valid) {
+      return res.status(400).json({ error: 'Please complete all required student fields correctly.', fields: val.errors });
+    }
+    if (!item.username) item.username = item.parentId || `PAR-${item.id}`;
+  } else if (collection === 'staff') {
+    const val = validateStaffPayload(item, false);
+    if (!val.valid) {
+      return res.status(400).json({ error: 'Please complete all required staff fields correctly.', fields: val.errors });
+    }
+    if (!item.username) item.username = item.id;
+  } else if (collection === 'leaveRequests') {
+    if (!item.startDate || !item.endDate || !String(item.reason || '').trim()) {
+      return res.status(400).json({ error: 'Start date, end date, and reason are required.' });
+    }
+    if (String(item.endDate) < String(item.startDate)) {
+      return res.status(400).json({ error: 'End date cannot be earlier than start date.' });
+    }
+    item.submittedBy = item.submittedBy || req.user.id;
+    item.submittedByRole = item.submittedByRole || req.user.role;
+    item.onBehalfOf = Boolean(
+      item.type === 'Staff' && ADMIN_ROLES.has(req.user.role) && item.staffId && item.staffId !== req.user.id
+    );
+  }
+
   // Hash passwords before saving
   const itemToStore = { ...item };
   if ((collection === 'students' || collection === 'staff') && itemToStore.password) {
@@ -1613,6 +2167,17 @@ app.post('/api/:collection', requireAuth, async (req, res) => {
   const safeResponseItem = (collection === 'students' || collection === 'staff')
     ? sanitizeUserRecord(itemToStore, collection, req.user.role, req.user)
     : itemToStore;
+
+  const auditOnCreate = ['students', 'staff', 'invoices', 'leaveRequests', 'certificates'].includes(collection);
+  if (auditOnCreate) {
+    recordAuditLog({
+      actor: req.user,
+      action: `${collection.toUpperCase()}_CREATED`,
+      entityType: collection,
+      entityId: itemToStore.id,
+      summary: `Created ${collection} record ${itemToStore.name || itemToStore.studentName || itemToStore.title || itemToStore.id}`
+    }).catch(() => {});
+  }
 
   if (!isDbConnected || !pool) {
     const note = buildCollectionNotification(collection, 'POST', itemToStore, req.user);
@@ -1647,6 +2212,21 @@ app.put('/api/:collection/:id', requireAuth, async (req, res) => {
   const authz = await authorizeWrite(collection, 'PUT', updates, id, req.user);
   if (!authz.allowed) {
     return res.status(403).json({ error: authz.reason || 'Forbidden' });
+  }
+
+  // Strict server-side validation on profile updates (skip tiny status/signature-only patches)
+  const updateKeys = Object.keys(updates || {});
+  const isTinyPatch = updateKeys.every(k => ['attendance', 'feesStatus', 'signature', 'password'].includes(k));
+  if (collection === 'students' && !isTinyPatch) {
+    const val = validateStudentPayload(updates, true);
+    if (!val.valid) {
+      return res.status(400).json({ error: 'Please fix invalid or missing student fields.', fields: val.errors });
+    }
+  } else if (collection === 'staff' && !isTinyPatch) {
+    const val = validateStaffPayload(updates, true);
+    if (!val.valid) {
+      return res.status(400).json({ error: 'Please fix invalid or missing staff fields.', fields: val.errors });
+    }
   }
 
   const cleanUpdates = { ...updates };
@@ -1684,6 +2264,45 @@ app.put('/api/:collection/:id', requireAuth, async (req, res) => {
     const note = buildCollectionNotification(collection, 'PUT', mergedForNote, req.user, changedKeys);
     if (note) emitRealtimeNotification(note);
     return res.json({ success: true, id, fallbackMode: true });
+  }
+
+  // Record attendance correction audit log if status changed
+  if (collection === 'attendanceLogs' && cleanUpdates.status) {
+    try {
+      const prevStatus = idx !== -1 ? memStore[idx]?.status : null;
+      if (prevStatus !== cleanUpdates.status) {
+        const auditId = `ATAD-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        if (hasTable('attendance_audit_logs')) {
+          await pool.query(
+            'INSERT INTO `attendance_audit_logs` (`id`, `attendance_log_id`, `student_id`, `date`, `session`, `previous_status`, `new_status`, `reason`, `changed_by`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            [auditId, id, mergedForNote.studentId || '', getSchoolDateStr(mergedForNote.date), mergedForNote.session || 'Full Day', prevStatus, cleanUpdates.status, cleanUpdates.reason || null, req.user.id]
+          ).catch(() => {});
+        }
+        recordAuditLog({
+          actor: req.user,
+          action: 'ATTENDANCE_CORRECTED',
+          entityType: 'attendanceLogs',
+          entityId: id,
+          summary: `Attendance changed for ${mergedForNote.studentId} (${mergedForNote.date}) to ${cleanUpdates.status}${cleanUpdates.reason ? `: ${cleanUpdates.reason}` : ''}`
+        }).catch(() => {});
+      }
+    } catch {}
+  } else if (collection === 'leaveRequests' && cleanUpdates.status) {
+    recordAuditLog({
+      actor: req.user,
+      action: `LEAVE_${String(cleanUpdates.status).toUpperCase()}`,
+      entityType: 'leaveRequests',
+      entityId: id,
+      summary: `Leave ${cleanUpdates.status} for ${mergedForNote.studentName || mergedForNote.staffName || id}`
+    }).catch(() => {});
+  } else if (['students', 'staff', 'invoices', 'certificates'].includes(collection)) {
+    recordAuditLog({
+      actor: req.user,
+      action: `${collection.toUpperCase()}_UPDATED`,
+      entityType: collection,
+      entityId: id,
+      summary: `Updated ${collection} ${mergedForNote.name || mergedForNote.studentName || id} (${changedKeys.filter(k => k !== 'password').join(', ')})`
+    }).catch(() => {});
   }
 
   try {

@@ -1,6 +1,14 @@
 import { authFetch, db, toCamelCase } from './persistence';
 import { cryptoService } from './cryptoService';
 import {
+  ATTENDANCE_POLICY,
+  buildAttendanceLogId,
+  computeAttendanceBreakdown,
+  normalizeAttendanceDate,
+  normalizeSession
+} from './attendanceService';
+import { createIdempotencyKey, computeInvoiceSummary } from './financeService';
+import {
   AttendanceRecord,
   AttendanceLog,
   Certificate,
@@ -69,15 +77,26 @@ export const schoolService = {
   },
 
   // --- ATTENDANCE & ROLL CALL ---
-  async markAttendance(date: string, records: Record<string, 'Present' | 'Absent' | 'Late'>) {
+  async markAttendance(
+    date: string,
+    records: Record<string, 'Present' | 'Absent' | 'Late'>,
+    options?: { session?: string; reason?: string; updatedBy?: string }
+  ) {
+    const cleanDate = normalizeAttendanceDate(date);
+    const session = normalizeSession(options?.session || ATTENDANCE_POLICY.defaultSession);
     const statuses = Object.values(records);
-    const presentCount = statuses.filter(s => s !== 'Absent').length;
+    const presentCount = statuses.filter(s => s === 'Present').length;
     const absentCount = statuses.filter(s => s === 'Absent').length;
     const lateCount = statuses.filter(s => s === 'Late').length;
 
+    const recordId = session === ATTENDANCE_POLICY.defaultSession
+      ? `AR-${cleanDate}`
+      : `AR-${cleanDate}-${session.replace(/[^a-zA-Z0-9]+/g, '-').toLowerCase()}`;
+
     const summaryRecord: AttendanceRecord = {
-      id: `AR-${date}`,
-      date,
+      id: recordId,
+      date: cleanDate,
+      session,
       present: presentCount,
       absent: absentCount,
       late: lateCount,
@@ -91,47 +110,56 @@ export const schoolService = {
       db.getAll('attendanceLogs')
     ]);
 
+    const nowIso = new Date().toISOString();
     for (const student of students) {
       const status = records[student.id];
-      if (status) {
-        // Deterministic ID per date+student prevents duplicate logs when saving twice
-        const log: AttendanceLog = {
-          id: `AL-${date}-${student.id}`,
-          date,
-          studentId: student.id,
-          status
-        };
-        await db.create('attendanceLogs', log);
+      if (!status) continue;
 
-        // Compute aggregate attendance percentage accurately from student's logs
-        const studentLogs = existingLogs.filter(l => l.studentId === student.id && l.date !== date);
-        studentLogs.push(log);
-        const presentDays = studentLogs.filter(l => l.status === 'Present' || l.status === 'Late').length;
-        const pct = studentLogs.length > 0 ? Math.round((presentDays / studentLogs.length) * 1000) / 10 : 100;
+      // Deterministic ID per (date, session, studentId) prevents accidental duplicates
+      const log: AttendanceLog = {
+        id: buildAttendanceLogId(cleanDate, student.id, session),
+        date: cleanDate,
+        session,
+        studentId: student.id,
+        status,
+        updatedBy: options?.updatedBy,
+        reason: options?.reason,
+        updatedAt: nowIso
+      };
+      await db.create('attendanceLogs', log);
 
-        await db.update('students', student.id, {
-          attendance: pct
-        });
-      }
+      // Recompute attendance percentage from deduplicated real logs (never defaults to 100%)
+      const mergedLogs = [
+        ...existingLogs.filter(l => !(
+          l.studentId === student.id &&
+          normalizeAttendanceDate(l.date) === cleanDate &&
+          normalizeSession(l.session) === session
+        )),
+        log
+      ];
+      const breakdown = computeAttendanceBreakdown(mergedLogs, { studentId: student.id });
+      await db.update('students', student.id, {
+        attendance: breakdown.hasData ? breakdown.attendanceRate : null
+      });
     }
 
     return summaryRecord;
   },
 
   // --- FINANCE & LEDGER ---
-  async collectPayment(invoiceId: string) {
+  async collectPayment(invoiceId: string, method: 'Cash' | 'Online' | 'Cheque' = 'Cash') {
     const invoices = await db.getAll('invoices');
     const target = invoices.find(i => i.id === invoiceId);
-    if (!target) throw new Error('Reference ID invalid');
+    if (!target) throw new Error('Invoice reference invalid');
 
-    await db.update('invoices', invoiceId, { status: 'Paid', paidAt: new Date().toISOString() });
-
-    const allInvoices = await db.getAll('invoices');
-    const studentInvoices = allInvoices.filter(i => i.studentId === target.studentId);
-    const remainingPending = studentInvoices.some(i => i.id !== invoiceId && i.status !== 'Paid');
-
-    await db.update('students', target.studentId, {
-      feesStatus: remainingPending ? 'Pending' : 'Paid'
+    const summary = computeInvoiceSummary(target);
+    if (summary.outstanding <= 0) {
+      return { alreadyPaid: true };
+    }
+    return await db.recordInvoicePayment(invoiceId, {
+      amount: summary.outstanding,
+      method,
+      idempotencyKey: createIdempotencyKey(invoiceId, summary.outstanding)
     });
   },
 

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { UserRole, View, Student, Staff } from '../types';
 import {
   Bell,
@@ -25,7 +26,6 @@ import {
   BellRing
 } from 'lucide-react';
 import { authFetch, db, getAuthToken } from '../services/persistence';
-import { JOIS_LOCAL_LOGO } from '../data/mockData';
 import { ToastType } from './Toast';
 import {
   AlertPermissionState,
@@ -485,9 +485,8 @@ export const Header: React.FC<HeaderProps> = ({
             <Menu className="w-5 h-5" />
           </button>
 
-          {/* Mobile Brand & Active View Title */}
+          {/* Mobile Active View Title */}
           <div className="flex items-center gap-2 sm:hidden min-w-0">
-            <img src={JOIS_LOCAL_LOGO} alt="JOIS" className="w-7 h-7 rounded-lg object-contain shrink-0" />
             <div className="min-w-0">
               <p className="text-xs font-black text-slate-900 leading-none truncate">{currentView}</p>
               <p className="text-[9px] font-bold text-blue-600 uppercase tracking-wider mt-0.5 leading-none">{role}</p>
@@ -742,9 +741,9 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       )}
 
-      {showProfile && (
-        <div role="dialog" aria-modal="true" aria-label="User Profile" className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/50 backdrop-blur-sm sm:p-4 animate-in fade-in duration-200">
-          <div className="bg-white rounded-t-[2rem] sm:rounded-[2rem] p-6 md:p-8 max-w-lg w-full shadow-2xl relative overflow-hidden max-h-[90dvh] overflow-y-auto">
+      {showProfile && createPortal(
+        <div role="dialog" aria-modal="true" aria-label="User Profile" className="fixed inset-0 z-[150] flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4 animate-in fade-in duration-200">
+          <div className="bg-white rounded-[2rem] p-6 md:p-8 max-w-lg w-full shadow-2xl relative overflow-hidden max-h-[85dvh] overflow-y-auto">
             <button onClick={() => setShowProfile(false)} aria-label="Close profile dialog" className="absolute top-5 right-5 p-2 text-slate-400 hover:text-slate-900 rounded-full transition-colors border border-slate-100">
               <X className="w-5 h-5" />
             </button>
@@ -833,7 +832,8 @@ export const Header: React.FC<HeaderProps> = ({
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </header>
   );

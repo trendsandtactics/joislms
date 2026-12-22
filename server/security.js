@@ -155,16 +155,28 @@ function getBootstrapAccounts() {
 
   if (process.env.ENABLE_DEMO_ACCOUNTS !== 'false') {
     accounts.push({
-      user: { id: 'TCH-DEMO', name: 'Demo Teacher', firstName: 'Demo', phone: '9876543210', role: 'Teacher', classAssigned: 'Little Seeds' },
+      user: { id: 'TCH-DEMO', username: 'teacher.demo', name: 'Demo Teacher', firstName: 'Demo', phone: '9876543210', role: 'Teacher', classAssigned: 'Little Seeds' },
       role: 'Teacher',
-      phones: ['9876543210'],
-      passwordHashes: ['Teacher@123', 'JO!$@Teacher'].map(p => hashPassword(p))
+      phones: ['9876543210', 'teacher.demo', 'TCH-DEMO'],
+      passwordHashes: [process.env.DEMO_TEACHER_PASSWORD || 'Teacher@123', 'JO!$@Teacher'].map(p => hashPassword(p))
     });
     accounts.push({
-      user: { id: 'PAR-MASTER-DEMO', parentId: 'PAR-MASTER-DEMO', name: 'Demo Parent', firstName: 'Demo', phone: '9123456789', parentPhone: '9123456789', program: 'Little Seeds' },
+      user: { id: 'PAR-MASTER-DEMO', username: 'parent.demo', parentId: 'PAR-MASTER-DEMO', name: 'Demo Parent', firstName: 'Demo', phone: '9123456789', parentPhone: '9123456789', program: 'Little Seeds' },
       role: 'Parent',
-      phones: ['9123456789'],
-      passwordHashes: ['Parent@123', 'JO!$@Parent'].map(p => hashPassword(p))
+      phones: ['9123456789', 'parent.demo', 'PAR-MASTER-DEMO'],
+      passwordHashes: [process.env.DEMO_PARENT_PASSWORD || 'Parent@123', 'JO!$@Parent'].map(p => hashPassword(p))
+    });
+    accounts.push({
+      user: { id: 'TRN-DEMO', username: 'transport.demo', name: 'Demo Bus Manager', firstName: 'Transport', phone: '9000011111', role: 'Bus Manager' },
+      role: 'Bus Manager',
+      phones: ['9000011111', 'transport.demo', 'TRN-DEMO'],
+      passwordHashes: [process.env.DEMO_TRANSPORT_PASSWORD || 'Transport@123'].map(p => hashPassword(p))
+    });
+    accounts.push({
+      user: { id: 'STF-DEMO', username: 'staff.demo', name: 'Demo Office Staff', firstName: 'Staff', phone: '9000022222', role: 'Clerk' },
+      role: 'Teacher',
+      phones: ['9000022222', 'staff.demo', 'STF-DEMO'],
+      passwordHashes: [process.env.DEMO_STAFF_PASSWORD || 'Staff@123'].map(p => hashPassword(p))
     });
   }
 
@@ -192,22 +204,29 @@ export const TABLE_COLUMNS = {
     'id', 'first_name', 'middle_name', 'last_name', 'name', 'dob', 'blood_group',
     'mother_name', 'mother_email', 'father_name', 'father_email', 'program',
     'date_of_joining', 'offer', 'emergency_contact', 'attendance', 'fees_status',
-    'bus_route', 'image', 'parent_id', 'parent_phone', 'parent_email', 'address',
+    'bus_route', 'image', 'parent_id', 'username', 'parent_phone', 'parent_email', 'address',
     'gender', 'password', 'created_at'
   ]),
   staff: new Set([
-    'id', 'first_name', 'middle_name', 'last_name', 'name', 'phone',
+    'id', 'first_name', 'middle_name', 'last_name', 'name', 'username', 'phone',
     'aadhaar_number', 'email', 'date_of_joining', 'class_assigned',
     'marital_status', 'gender', 'status', 'role', 'image', 'signature',
     'emergency_contact', 'salary_details', 'password', 'created_at'
   ]),
   invoices: new Set([
-    'id', 'student_id', 'student_name', 'amount', 'breakdown', 'due_date',
-    'status', 'type', 'payment_method', 'paid_at', 'created_at'
+    'id', 'student_id', 'student_name', 'amount', 'discount_amount', 'paid_amount',
+    'refunded_amount', 'academic_year', 'term', 'breakdown', 'due_date',
+    'status', 'payment_status', 'type', 'payment_method', 'transaction_ref',
+    'notes', 'paid_at', 'created_at'
+  ]),
+  payments: new Set([
+    'id', 'invoice_id', 'student_id', 'amount', 'method', 'status',
+    'transaction_ref', 'idempotency_key', 'notes', 'recorded_by', 'paid_at', 'created_at'
   ]),
   leave_requests: new Set([
     'id', 'student_id', 'student_name', 'staff_id', 'staff_name', 'parent_id',
-    'start_date', 'end_date', 'reason', 'status', 'request_date', 'type', 'created_at'
+    'start_date', 'end_date', 'reason', 'status', 'request_date', 'type',
+    'submitted_by', 'submitted_by_name', 'submitted_by_role', 'on_behalf_of', 'created_at'
   ]),
   notices: new Set([
     'id', 'title', 'content', 'priority', 'target_group', 'sender', 'date',
@@ -225,7 +244,18 @@ export const TABLE_COLUMNS = {
     'id', 'date', 'present', 'absent', 'late', 'status', 'created_at'
   ]),
   attendance_logs: new Set([
-    'id', 'date', 'student_id', 'status', 'created_at'
+    'id', 'date', 'student_id', 'session', 'status', 'updated_by', 'reason', 'created_at', 'updated_at'
+  ]),
+  attendance_audit_logs: new Set([
+    'id', 'attendance_log_id', 'student_id', 'date', 'session', 'previous_status',
+    'new_status', 'reason', 'changed_by', 'changed_at'
+  ]),
+  audit_logs: new Set([
+    'id', 'actor_id', 'actor_name', 'actor_role', 'action', 'entity_type',
+    'entity_id', 'summary', 'metadata', 'created_at'
+  ]),
+  holidays: new Set([
+    'id', 'date', 'title', 'type', 'created_at'
   ]),
   announcements: new Set([
     'id', 'title', 'message', 'created_by', 'role', 'class_id', 'created_at',

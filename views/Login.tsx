@@ -87,16 +87,15 @@ export const Login: React.FC<LoginProps> = ({ onLogin, sessionError, onClearSess
 
           <form onSubmit={handleLogin} className="space-y-5" aria-label="Sign in form">
             <div className="space-y-1.5">
-              <label htmlFor="login-phone" className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1 block">Phone Number</label>
+              <label htmlFor="login-phone" className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1 block">Username or Phone Number</label>
               <div className="relative">
                 <Phone className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" aria-hidden="true" />
                 <input
                   id="login-phone"
-                  type="tel"
-                  inputMode="tel"
-                  autoComplete="tel"
+                  type="text"
+                  autoComplete="username"
                   required
-                  placeholder="Enter registered phone..."
+                  placeholder="Enter portal username or 10-digit phone..."
                   value={phoneNumber}
                   onChange={(e) => setPhoneNumber(e.target.value)}
                   className="w-full pl-12 pr-4 py-3.5 bg-slate-50 border border-slate-200 rounded-2xl text-sm font-bold outline-none focus:border-blue-500 focus:bg-white transition-all shadow-sm"

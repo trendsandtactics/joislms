@@ -22,21 +22,15 @@ export const mockLeaveRequests: LeaveRequest[] = [];
 
 /**
  * Resolves the child student record for a Parent user.
- * Prioritizes the logged-in user object (`currentUser`), then matches by `parentId` / `parentPhone` in local DB.
+ * Honors an explicit `selectedChildId` first (multi-child switcher), then
+ * matches strictly by `id` / `parentId` / `parentPhone` — NEVER leaks another family's student.
  */
-export const getMyChild = (currentUser?: any, studentsList?: Student[]): Student | null => {
-  let students = studentsList;
-  if (!students) {
-    const raw = localStorage.getItem('EDUNEXUS_DATABASE');
-    if (raw) {
-      try {
-        students = JSON.parse(raw).students || [];
-      } catch {
-        students = [];
-      }
-    } else {
-      students = [];
-    }
+export const getMyChild = (currentUser?: any, studentsList?: Student[], selectedChildId?: string | null): Student | null => {
+  const students = Array.isArray(studentsList) ? studentsList : [];
+
+  if (selectedChildId && students.length > 0) {
+    const explicit = students.find((s: Student) => s && s.id === selectedChildId);
+    if (explicit) return explicit;
   }
 
   if (currentUser && currentUser.id) {
@@ -48,12 +42,14 @@ export const getMyChild = (currentUser?: any, studentsList?: Student[]): Student
   }
 
   if (currentUser?.parentPhone || currentUser?.phone) {
-    const phone = String(currentUser.parentPhone || currentUser.phone).replace(/\s+/g, '');
-    const byPhone = students.find((s: Student) => s.parentPhone?.replace(/\s+/g, '') === phone);
-    if (byPhone) return byPhone;
+    const phone = String(currentUser.parentPhone || currentUser.phone).replace(/\D/g, '');
+    if (phone) {
+      const byPhone = students.find((s: Student) => String(s.parentPhone || '').replace(/\D/g, '') === phone);
+      if (byPhone) return byPhone;
+    }
   }
 
   if (students.length === 0) return null;
   const matched = students.find((s: Student) => s.parentId === CURRENT_USER_ID);
-  return matched || students[0];
+  return matched || null;
 };

@@ -4,6 +4,7 @@ import { schoolService } from '../services/schoolService';
 import { db } from '../services/persistence';
 import { UserRole, BusRoute, Student } from '../types';
 import { ToastType } from '../components/Toast';
+import { isValidIndianPhone } from '../services/validation';
 
 interface TransportProps {
   role?: UserRole;
@@ -130,11 +131,20 @@ export const Transport: React.FC<TransportProps> = ({ role, showToast }) => {
 
   const handleAddRoute = async (e: React.FormEvent) => {
     e.preventDefault();
+    const digitsPhone = newBus.driverPhone.replace(/\s+/g, '').replace(/^\+91/, '');
+    if (!newBus.id.trim() || !newBus.route.trim() || !newBus.driver.trim() || !newBus.stopsText.trim()) {
+      showToast?.('Missing Fields', 'error', 'Please complete all bus route fields.');
+      return;
+    }
+    if (!isValidIndianPhone(digitsPhone)) {
+      showToast?.('Invalid Phone Number', 'error', 'Driver phone must be exactly 10 digits.');
+      return;
+    }
     const entry: BusRoute = {
-      id: newBus.id.trim() || `BUS-0${buses.length + 1}`,
+      id: newBus.id.trim(),
       route: newBus.route.trim(),
       driver: newBus.driver.trim(),
-      driverPhone: newBus.driverPhone.trim() || '+91 98400 00000',
+      driverPhone: digitsPhone,
       status: 'Moving',
       speed: 35,
       nextStop: newBus.stopsText.split(',')[0]?.trim() || 'Campus Gate',
@@ -151,7 +161,7 @@ export const Transport: React.FC<TransportProps> = ({ role, showToast }) => {
   const selectedBus = buses.find(b => b.id === selectedBusId) || buses[0];
 
   return (
-    <div className="p-4 md:p-8 h-full flex flex-col gap-6 overflow-y-auto max-w-7xl mx-auto w-full">
+    <div className="p-4 md:p-8 pb-24 w-full max-w-7xl mx-auto flex flex-col gap-6">
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
         <div>
           <h2 className="text-2xl md:text-3xl font-black text-slate-900 tracking-tight">Bus Tracking</h2>
@@ -181,8 +191,8 @@ export const Transport: React.FC<TransportProps> = ({ role, showToast }) => {
         </div>
       </div>
 
-      <div className="flex flex-col-reverse lg:flex-row gap-5 lg:gap-6 flex-1 min-h-0">
-        <div className="w-full lg:w-96 space-y-3.5 lg:overflow-y-auto h-fit lg:max-h-full">
+      <div className="flex flex-col-reverse lg:flex-row gap-5 lg:gap-6 items-start">
+        <div className="w-full lg:w-96 space-y-3.5 shrink-0">
           {buses.map((bus) => {
             const isActive = bus.id === selectedBus?.id;
             return (
@@ -247,7 +257,7 @@ export const Transport: React.FC<TransportProps> = ({ role, showToast }) => {
           })}
         </div>
 
-        <div className="flex-1 bg-slate-100 rounded-[2rem] lg:rounded-[2.5rem] border-4 border-white shadow-xl relative overflow-hidden min-h-[260px] sm:min-h-[340px] lg:min-h-[400px]">
+        <div className="w-full flex-1 bg-slate-100 rounded-[2rem] lg:rounded-[2.5rem] border-4 border-white shadow-xl relative overflow-hidden h-[320px] sm:h-[400px] lg:h-[540px] touch-pan-y lg:sticky lg:top-4">
           <div className="absolute inset-0 opacity-20" style={{ backgroundImage: 'radial-gradient(#3b82f6 1.5px, transparent 1.5px)', backgroundSize: '30px 30px' }}></div>
 
           <svg className="absolute inset-0 w-full h-full pointer-events-none">
@@ -352,7 +362,7 @@ export const Transport: React.FC<TransportProps> = ({ role, showToast }) => {
               <input required placeholder="Bus ID (e.g. BUS-04)" value={newBus.id} onChange={e => setNewBus({ ...newBus, id: e.target.value })} className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold" />
               <input required placeholder="Route Name (e.g. West Road)" value={newBus.route} onChange={e => setNewBus({ ...newBus, route: e.target.value })} className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold" />
               <input required placeholder="Driver Name" value={newBus.driver} onChange={e => setNewBus({ ...newBus, driver: e.target.value })} className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold" />
-              <input required placeholder="Driver Phone" value={newBus.driverPhone} onChange={e => setNewBus({ ...newBus, driverPhone: e.target.value })} className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold" />
+              <input required type="tel" inputMode="numeric" maxLength={10} minLength={10} placeholder="Driver Phone (10 digits)" value={newBus.driverPhone} onChange={e => setNewBus({ ...newBus, driverPhone: e.target.value.replace(/\D/g, '').slice(0, 10) })} className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold" />
               <input required placeholder="Stops (comma separated)" value={newBus.stopsText} onChange={e => setNewBus({ ...newBus, stopsText: e.target.value })} className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold" />
               <button type="submit" className="w-full bg-blue-600 text-white py-3.5 rounded-xl font-black uppercase tracking-widest text-xs">Save Bus Route</button>
             </form>

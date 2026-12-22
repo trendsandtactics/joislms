@@ -53,11 +53,12 @@ export interface Student {
     relationship: string;
     phone: string;
   };
-  attendance: number;
+  attendance: number | null;
   feesStatus: 'Paid' | 'Pending' | 'Overdue';
   busRoute: string;
   image: string;
   parentId: string;
+  username?: string;
   parentPhone: string;
   parentEmail: string;
   address?: string;
@@ -73,6 +74,7 @@ export interface Staff {
   middleName?: string;
   lastName: string;
   name: string;
+  username?: string;
   phone: string;
   aadhaarNumber: string;
   email: string;
@@ -110,22 +112,70 @@ export interface FeeBreakdown {
   term3: number;
 }
 
+export type CanonicalInvoiceStatus =
+  | 'Paid'
+  | 'Unpaid'
+  | 'Partially Paid'
+  | 'Overdue'
+  | 'Processing'
+  | 'Failed'
+  | 'Refunded'
+  | 'Cancelled';
+
+export interface InvoicePayment {
+  id: string;
+  invoiceId: string;
+  studentId?: string;
+  amount: number;
+  method: 'Cash' | 'Online' | 'Cheque' | 'UPI' | 'Card' | 'NetBanking' | 'Refund';
+  status: 'Succeeded' | 'Processing' | 'Failed' | 'Refunded';
+  transactionRef?: string;
+  idempotencyKey?: string;
+  notes?: string;
+  recordedBy?: string;
+  paidAt: string;
+}
+
 export interface Invoice {
   id: string;
   studentId: string;
   studentName: string;
   amount: number;
+  discountAmount?: number;
+  paidAmount?: number;
+  refundedAmount?: number;
+  academicYear?: string;
+  term?: string;
   breakdown?: Partial<FeeBreakdown> & Record<string, number>;
   dueDate: string;
-  status: 'Paid' | 'Pending' | 'Overdue';
+  status: 'Paid' | 'Pending' | 'Overdue' | 'Partially Paid' | 'Processing' | 'Failed' | 'Refunded' | 'Cancelled' | 'Unpaid';
+  paymentStatus?: CanonicalInvoiceStatus;
   type: string;
   paymentMethod?: 'Cash' | 'Online' | 'Cheque';
+  transactionRef?: string;
+  notes?: string;
+  payments?: InvoicePayment[];
   paidAt?: string;
+  createdAt?: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  actorId?: string;
+  actorName?: string;
+  actorRole?: string;
+  action: string;
+  entityType: string;
+  entityId?: string;
+  summary: string;
+  metadata?: Record<string, any>;
+  createdAt: string;
 }
 
 export interface AttendanceRecord {
   id: string;
   date: string;
+  session?: string;
   present: number;
   absent: number;
   late: number;
@@ -136,7 +186,12 @@ export interface AttendanceLog {
   id: string;
   date: string;
   studentId: string;
+  session?: string;
   status: 'Present' | 'Absent' | 'Late';
+  updatedBy?: string;
+  reason?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface Certificate {
@@ -225,6 +280,10 @@ export interface LeaveRequest {
   status: 'Pending' | 'Approved' | 'Rejected';
   requestDate: string;
   type?: 'Student' | 'Staff';
+  submittedBy?: string;
+  submittedByName?: string;
+  submittedByRole?: string;
+  onBehalfOf?: boolean;
 }
 
 export interface Notice {

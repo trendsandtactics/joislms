@@ -2,14 +2,17 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Clock, Plus, Trash2, GraduationCap, Calendar, CalendarDays,
   FileText, Filter, BarChart3, Edit, X, Save, Loader2, CheckCircle2,
-  Printer, Award, MapPin, User, LayoutGrid, List, Lock
+  Printer, Award, MapPin, User, LayoutGrid, List, Lock, Download, Eye, ExternalLink, Info
 } from 'lucide-react';
 import { UserRole, Homework, ProgramType, TimetableEntry, AssessmentResult, Student, DayOfWeek } from '../types';
 import { schoolService } from '../services/schoolService';
 import { db } from '../services/persistence';
 import { CreateHomeworkModal } from '../services/CreateHomeworkModal';
 import { ToastType } from '../components/Toast';
-import { getMyChild } from '../data/mockData';
+import { getLinkedChildrenForParent } from '../services/financeService';
+import { buildProgressReportPdfBytes, createPdfBlobUrl, downloadPdfBytes } from '../services/reportPdf';
+import { formatTimingRestrictionMessage } from '../services/timingConfig';
+import { ChildSwitcher } from '../components/ui/StateViews';
 
 const PROGRAMS: ProgramType[] = ['Little Seeds', 'Curiosity Cubs', 'Odyssey Owls', 'Future Makers'];
 const SUBJECTS = ['Mathematics', 'Science', 'English', 'Art', 'Music', 'Physical Education', 'General Knowledge'];
@@ -137,9 +140,13 @@ interface AcademicsProps {
   role?: UserRole;
   currentUser?: any;
   showToast?: (title: string, type: ToastType, description?: string) => void;
+  selectedChildId?: string | null;
+  onSelectChild?: (studentId: string) => void;
 }
 
-export const Academics: React.FC<AcademicsProps> = ({ role, currentUser, showToast }) => {
+export const Academics: React.FC<AcademicsProps> = ({ role, currentUser, showToast, selectedChildId, onSelectChild }) => {
+  const [reportPreviewUrl, setReportPreviewUrl] = useState<string | null>(null);
+  const [reportPreviewTitle, setReportPreviewTitle] = useState('');
   const [activeTab, setActiveTab] = useState<'timetable' | 'homework' | 'results'>('timetable');
   const [filterProgram, setFilterProgram] = useState<'All' | ProgramType>('All');
   const [calendarViewMode, setCalendarViewMode] = useState<'weekly' | 'list'>('weekly');
@@ -208,25 +215,30 @@ export const Academics: React.FC<AcademicsProps> = ({ role, currentUser, showToa
   const teacherClass = (isTeacher && currentUser?.classAssigned) ? (currentUser.classAssigned as ProgramType) : undefined;
   const todayDay = useMemo(() => getTodayDayOfWeek(), []);
 
-  // Resolve parent's children & programs defensively
+  // Resolve parent's strictly linked children (never leaks unrelated students!)
   const parentChildren = useMemo(() => {
     if (!isParent) return [];
-    if (students.length > 0) return students;
-    const fallback = getMyChild(currentUser, students);
-    return fallback ? [fallback] : [];
+    return getLinkedChildrenForParent(currentUser, students);
   }, [isParent, students, currentUser]);
 
+  const activeParentChild = useMemo(() => {
+    if (!isParent) return null;
+    return parentChildren.find(c => c.id === selectedChildId) || parentChildren[0] || null;
+  }, [isParent, parentChildren, selectedChildId]);
+
   const parentChildIds = useMemo(() => {
-    const ids = new Set<string>(parentChildren.map(c => c.id).filter(Boolean));
-    if (isParent && currentUser?.id && ids.size === 0) ids.add(currentUser.id);
+    const ids = new Set<string>();
+    if (isParent && activeParentChild?.id) {
+      ids.add(activeParentChild.id);
+    }
     return ids;
-  }, [isParent, parentChildren, currentUser]);
+  }, [isParent, activeParentChild]);
 
   const parentPrograms = useMemo(() => {
-    const progs = new Set<ProgramType>(parentChildren.map(c => c.program).filter(Boolean));
-    if (isParent && currentUser?.program && progs.size === 0) progs.add(currentUser.program);
-    return Array.from(progs);
-  }, [isParent, parentChildren, currentUser]);
+    if (!isParent) return [];
+    if (activeParentChild?.program) return [activeParentChild.program];
+    return Array.from(new Set<ProgramType>(parentChildren.map(c => c.program).filter(Boolean)));
+  }, [isParent, activeParentChild, parentChildren]);
 
   // Enforce allocated program filter for Teacher & child program for single-child Parent
   useEffect(() => {
@@ -320,18 +332,15 @@ export const Academics: React.FC<AcademicsProps> = ({ role, currentUser, showToa
     if (!loadedStudents) setStudents(allStudents || []);
 
     if (isParent) {
-      const childList = (allStudents && allStudents.length > 0) ? allStudents : (() => {
-        const c = getMyChild(currentUser, allStudents);
-        return c ? [c] : [];
-      })();
-      const childIdSet = new Set(childList.map((c: Student) => c.id));
-      setResultsList((allResults || []).filter(r => childIdSet.has(r.studentId)));
+      const linked = getLinkedChildrenForParent(currentUser, allStudents || []);
+      const active = linked.find(c => c.id === selectedChildId) || linked[0] || null;
+      setResultsList(active ? (allResults || []).filter(r => r.studentId === active.id) : []);
     } else if (isTeacher && teacherClass) {
       setResultsList((allResults || []).filter(r => r.program === teacherClass));
     } else {
       setResultsList(allResults || []);
     }
-  }, [isParent, isTeacher, teacherClass, currentUser]);
+  }, [isParent, isTeacher, teacherClass, currentUser, selectedChildId]);
 
   useEffect(() => {
     let active = true;
@@ -1237,6 +1246,17 @@ export const Academics: React.FC<AcademicsProps> = ({ role, currentUser, showToa
         {/* Results Tab */}
         {activeTab === 'results' && (
           <div className="space-y-6">
+            {isParent && (
+              <ChildSwitcher
+                childrenList={parentChildren}
+                selectedChildId={activeParentChild?.id || null}
+                onSelect={(id) => onSelectChild?.(id)}
+              />
+            )}
+            <div className="bg-blue-50/70 border border-blue-200 rounded-xl px-4 py-2 text-xs text-blue-900 flex items-start gap-2">
+              <Info className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{formatTimingRestrictionMessage('academics', role)}</span>
+            </div>
             <div className="bg-white rounded-2xl p-4 border border-slate-200 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <Award className="w-5 h-5 text-emerald-500" />
@@ -1254,10 +1274,51 @@ export const Academics: React.FC<AcademicsProps> = ({ role, currentUser, showToa
                 </select>
                 <button
                   type="button"
-                  onClick={() => window.print()}
-                  className="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold flex items-center gap-2 hover:bg-black"
+                  onClick={() => {
+                    try {
+                      const title = isParent && activeParentChild
+                        ? `Progress Report - ${activeParentChild.name}`
+                        : `Academic Progress Report (${filterProgram === 'All' ? 'All Classes' : filterProgram})`;
+                      const subtitle = `Term: ${resultTermFilter} | Records: ${filteredResults.length}`;
+                      const bytes = buildProgressReportPdfBytes(filteredResults, title, subtitle);
+                      const { url } = createPdfBlobUrl(bytes);
+                      if (reportPreviewUrl) URL.revokeObjectURL(reportPreviewUrl);
+                      setReportPreviewTitle(title);
+                      setReportPreviewUrl(url);
+                    } catch (err: any) {
+                      showToast?.('Preview Error', 'error', err?.message || 'Could not generate report preview.');
+                    }
+                  }}
+                  className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold flex items-center gap-1.5"
                 >
-                  <Printer className="w-4 h-4" /> Print Report
+                  <Eye className="w-4 h-4" /> Preview
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      const title = isParent && activeParentChild
+                        ? `Progress Report - ${activeParentChild.name}`
+                        : `Academic Progress Report (${filterProgram === 'All' ? 'All Classes' : filterProgram})`;
+                      const subtitle = `Term: ${resultTermFilter} | Records: ${filteredResults.length}`;
+                      const bytes = buildProgressReportPdfBytes(filteredResults, title, subtitle);
+                      const safe = isParent && activeParentChild ? activeParentChild.id : filterProgram.replace(/\s+/g, '_');
+                      downloadPdfBytes(bytes, `JOIS_Progress_Report_${safe}_${resultTermFilter.replace(/\s+/g, '')}.pdf`);
+                      showToast?.('Report PDF Downloaded', 'success', 'Progress report saved as PDF.');
+                    } catch (err: any) {
+                      showToast?.('Download Failed', 'error', err?.message || 'Could not generate report PDF.');
+                    }
+                  }}
+                  className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
+                >
+                  <Download className="w-4 h-4" /> PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="px-3.5 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 hover:bg-black"
+                >
+                  <Printer className="w-4 h-4" /> Print
                 </button>
               </div>
             </div>
@@ -1533,6 +1594,25 @@ export const Academics: React.FC<AcademicsProps> = ({ role, currentUser, showToa
                 {editingResult ? 'Update Assessment' : 'Save Assessment'}
               </button>
             </form>
+          </div>
+        </div>
+      )}
+      {reportPreviewUrl && (
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-[260] flex items-center justify-center bg-slate-900/75 backdrop-blur-sm p-3 sm:p-6">
+          <div className="bg-white rounded-3xl w-full max-w-4xl h-[88vh] p-4 sm:p-6 shadow-2xl flex flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <h3 className="font-black text-slate-900 text-sm sm:text-base truncate">{reportPreviewTitle}</h3>
+              <div className="flex items-center gap-2">
+                <a href={reportPreviewUrl} target="_blank" rel="noopener noreferrer" className="px-3 py-2 rounded-xl bg-sky-50 text-sky-700 border border-sky-200 text-xs font-black uppercase flex items-center gap-1.5">
+                  <ExternalLink className="w-3.5 h-3.5" /> Open
+                </a>
+                <a href={reportPreviewUrl} download={`${reportPreviewTitle.replace(/[^a-zA-Z0-9_-]+/g, '_')}.pdf`} className="px-3 py-2 rounded-xl bg-emerald-600 text-white text-xs font-black uppercase flex items-center gap-1.5">
+                  <Download className="w-3.5 h-3.5" /> Download
+                </a>
+                <button type="button" onClick={() => { URL.revokeObjectURL(reportPreviewUrl); setReportPreviewUrl(null); }} className="p-2 rounded-xl bg-slate-100"><X className="w-4 h-4" /></button>
+              </div>
+            </div>
+            <iframe src={reportPreviewUrl} title={reportPreviewTitle} className="w-full flex-1 rounded-2xl border border-slate-200 bg-slate-100" />
           </div>
         </div>
       )}
